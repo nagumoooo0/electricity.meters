@@ -1,81 +1,68 @@
+// auth.js
+// Password / access-code hashing (scrypt, no external deps) and session tokens.
 
-// db.js
-// SQLite storage. One file, no server. Mirrors how the Mia backend stores data.
-//
-// On Railway: mount a volume and set DB_PATH=/data/power.db so data survives restarts.
+import crypto from "node:crypto";
+import db, { now } from "./db.js";
 
-import Database from "better-sqlite3";
-import fs from "node:fs";
-import path from "node:path";
+const DAY = 24 * 60 * 60 * 1000;
 
-const DB_PATH = process.env.DB_PATH || "./data/power.db";
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+export function hash(secret) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(secret, salt, 32).toString("hex");
+  return `${salt}:${derived}`;
+}
 
-const db = new Database(DB_PATH);
-db.pragma("journal_mode = WAL");
+export function verify(secret, stored) {
+  if (!stored || !stored.includes(":")) return false;
+  const [salt, derived] = stored.split(":");
+  const check = crypto.scryptSync(secret, salt, 32).toString("hex");
+  // constant-time compare
+  const a = Buffer.from(derived, "hex");
+  const b = Buffer.from(check, "hex");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS owners (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  username    TEXT UNIQUE NOT NULL,
-  pass_hash   TEXT NOT NULL,
-  created_at  TEXT NOT NULL
-);
+export function createSession(role, subjectId, days = 30) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const expires_at = new Date(Date.now() + days * DAY).toISOString();
+  db.prepare(
+    "INSERT INTO sessions (token, role, subject_id, expires_at) VALUES (?,?,?,?)"
+  ).run(token, role, subjectId, expires_at);
+  return token;
+}
 
-CREATE TABLE IF NOT EXISTS rooms (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  name            TEXT NOT NULL,              -- "Room 1", "Kamar A", etc.
-  tuya_device_id  TEXT,                       -- the Tuya breaker/meter device id
-  switch_code     TEXT NOT NULL DEFAULT 'switch',              -- DP code that turns the relay on/off
-  energy_code     TEXT NOT NULL DEFAULT 'forward_energy_total',-- DP code for cumulative energy
-  energy_divisor  REAL NOT NULL DEFAULT 100,  -- raw reading -> kWh (most meters report in 0.01 kWh)
-  price_per_kwh   REAL NOT NULL DEFAULT 1500, -- IDR charged per kWh
-  balance_kwh     REAL NOT NULL DEFAULT 0,    -- remaining prepaid electricity
-  last_reading    REAL,                       -- last cumulative reading we saw (raw)
-  is_on           INTEGER NOT NULL DEFAULT 1, -- 1 = relay should be ON
-  status          TEXT NOT NULL DEFAULT 'ok', -- ok | low | out
-  created_at      TEXT NOT NULL
-);
+export function readSession(token) {
+  if (!token) return null;
+  const row = db.prepare("SELECT * FROM sessions WHERE token = ?").get(token);
+  if (!row) return null;
+  if (new Date(row.expires_at) < new Date()) {
+    db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+    return null;
+  }
+  return row;
+}
 
-CREATE TABLE IF NOT EXISTS tenants (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  room_id         INTEGER NOT NULL,
-  name            TEXT NOT NULL,
-  username        TEXT UNIQUE NOT NULL,
-  access_hash     TEXT NOT NULL,              -- hashed login code
-  rental_start    TEXT NOT NULL,
-  rental_end      TEXT NOT NULL,              -- ISO date; duration control uses this
-  status          TEXT NOT NULL DEFAULT 'active', -- active | expired
-  created_at      TEXT NOT NULL,
-  FOREIGN KEY (room_id) REFERENCES rooms(id)
-);
+// Express middleware factory. requireRole("owner") or requireRole("tenant").
+export function requireRole(role) {
+  return (req, res, next) => {
+    const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    const session = readSession(token);
+    if (!session || session.role !== role) {
+      return res.status(401).json({ error: "Not authorized" });
+    }
+    req.subjectId = session.subject_id;
+    next();
+  };
+}
 
-CREATE TABLE IF NOT EXISTS transactions (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  room_id     INTEGER NOT NULL,
-  tenant_id   INTEGER,
-  type        TEXT NOT NULL,        -- topup | add | adjust
-  idr_amount  REAL,
-  kwh_amount  REAL NOT NULL,
-  note        TEXT,
-  created_at  TEXT NOT NULL
-);
+// Generate a short, human-friendly access code for a tenant (e.g. "8KD4P2").
+export function makeAccessCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no confusing 0/O/1/I
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += chars[crypto.randomInt(chars.length)];
+  }
+  return out;
+}
 
-CREATE TABLE IF NOT EXISTS consumption_log (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  room_id     INTEGER NOT NULL,
-  kwh_used    REAL NOT NULL,
-  balance_kwh REAL NOT NULL,
-  created_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  token       TEXT PRIMARY KEY,
-  role        TEXT NOT NULL,        -- owner | tenant
-  subject_id  INTEGER NOT NULL,
-  expires_at  TEXT NOT NULL
-);
-`);
-
-export default db;
-export const now = () => new Date().toISOString();
+export { now };
