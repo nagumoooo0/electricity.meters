@@ -18,7 +18,9 @@ import { startMeter } from "./meter.js";
 
 const app = express();
 app.use(express.json());
-app.use(express.static("public")); // serves the owner dashboard at "/"
+
+// serve the two web pages straight from the repo root — no separate folder needed
+app.get("/", (_req, res) => res.sendFile("index.html", { root: "." }));
 
 const requireOwner = requireRole("owner");
 const requireTenant = requireRole("tenant");
@@ -29,7 +31,7 @@ app.get("/api/health", (_req, res) => {
 });
 
 // tenant app gets a clean URL: <your-url>/tenant
-app.get("/tenant", (_req, res) => res.sendFile("tenant.html", { root: "public" }));
+app.get("/tenant", (_req, res) => res.sendFile("tenant.html", { root: "." }));
 
 // ---------- one-time owner setup ----------
 // Call this once to create the landlord login. After that it's locked.
