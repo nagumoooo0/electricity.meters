@@ -74,7 +74,30 @@ CREATE TABLE IF NOT EXISTS sessions (
   subject_id  INTEGER NOT NULL,
   expires_at  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
 `);
+
+// --- safe migrations: add newer columns if an older database is missing them ---
+function addColumn(table, def) {
+  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`); } catch { /* already exists */ }
+}
+addColumn("rooms", "live_power REAL");     // current Watts (raw from device)
+addColumn("rooms", "live_current REAL");   // current Amps  (raw from device)
+addColumn("rooms", "live_voltage REAL");   // current Volts (raw from device)
+addColumn("rooms", "live_at TEXT");        // when the live reading was taken
 
 export default db;
 export const now = () => new Date().toISOString();
+
+export function getSetting(key) {
+  return db.prepare("SELECT value FROM settings WHERE key = ?").get(key)?.value ?? null;
+}
+export function setSetting(key, value) {
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).run(key, value);
+}
