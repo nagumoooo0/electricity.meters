@@ -30,6 +30,19 @@ const requireSuper = requireRole("super");
 const ownerRoom = (roomId, ownerId) =>
   db.prepare("SELECT * FROM rooms WHERE id = ? AND owner_id = ?").get(roomId, ownerId);
 
+// --- usage intelligence: learn each room's habits from its real consumption ---
+function roomUsage(roomId) {
+  const d7 = new Date(Date.now() - 7 * 864e5).toISOString();
+  const d1 = new Date(Date.now() - 1 * 864e5).toISOString();
+  const sum7 = db.prepare("SELECT COALESCE(SUM(kwh_used),0) s FROM consumption_log WHERE room_id=? AND created_at>=?").get(roomId, d7).s;
+  const sum1 = db.prepare("SELECT COALESCE(SUM(kwh_used),0) s FROM consumption_log WHERE room_id=? AND created_at>=?").get(roomId, d1).s;
+  return { avgDaily: sum7 / 7, last24: sum1 };
+}
+function predictDaysLeft(balance, avgDaily) {
+  if (!avgDaily || avgDaily <= 0) return null;     // not enough history yet
+  return Math.max(0, balance / avgDaily);
+}
+
 // master console (super-admin) page
 app.get("/master", (_req, res) => res.sendFile("master.html", { root: "." }));
 
@@ -119,6 +132,8 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
     const tenant = db
       .prepare("SELECT id, name, username, rental_start, rental_end, status FROM tenants WHERE room_id = ? AND status = 'active'")
       .get(r.id);
+    const usage = roomUsage(r.id);
+    const dleft = predictDaysLeft(r.balance_kwh, usage.avgDaily);
     return {
       id: r.id,
       name: r.name,
@@ -133,13 +148,71 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       live_power: r.live_power,
       live_current: r.live_current,
       live_at: r.live_at,
+      avg_daily_kwh: Number(usage.avgDaily.toFixed(2)),
+      days_left: dleft === null ? null : Number(dleft.toFixed(1)),
       tenant: tenant || null,
     };
   });
   res.json({ rooms: data });
 });
 
-// Create a room (and link a Tuya device).
+// Insights: a money + usage report and smart, proactive alerts for this owner.
+app.get("/api/owner/insights", requireOwner, (req, res) => {
+  const oid = req.subjectId;
+  const d = new Date();
+  const startMonth = new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
+  const in7 = new Date(Date.now() + 7 * 864e5).toISOString();
+
+  const revenue_month = db.prepare(
+    `SELECT COALESCE(SUM(t.idr_amount),0) v FROM transactions t JOIN rooms r ON t.room_id=r.id
+     WHERE r.owner_id=? AND t.type='topup' AND t.created_at>=?`).get(oid, startMonth).v;
+  const kwh_delivered_month = db.prepare(
+    `SELECT COALESCE(SUM(t.kwh_amount),0) v FROM transactions t JOIN rooms r ON t.room_id=r.id
+     WHERE r.owner_id=? AND t.type IN ('topup','add') AND t.created_at>=?`).get(oid, startMonth).v;
+  const kwh_used_month = db.prepare(
+    `SELECT COALESCE(SUM(c.kwh_used),0) v FROM consumption_log c JOIN rooms r ON c.room_id=r.id
+     WHERE r.owner_id=? AND c.created_at>=?`).get(oid, startMonth).v;
+
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id=? ORDER BY id").all(oid);
+  let occupied = 0, out = 0;
+  const alerts = [];
+
+  for (const r of rooms) {
+    const tenant = db.prepare("SELECT name, rental_end FROM tenants WHERE room_id=? AND status='active'").get(r.id);
+    if (tenant) occupied++;
+    if (r.status === "out") { out++; alerts.push({ level: "out", room: r.name, msg: `${r.name} is out of electricity` }); }
+    else if (r.status === "low") alerts.push({ level: "low", room: r.name, msg: `${r.name} is running low` });
+
+    const usage = roomUsage(r.id);
+    const dleft = predictDaysLeft(r.balance_kwh, usage.avgDaily);
+    if (dleft !== null && r.balance_kwh > 0 && dleft <= 3)
+      alerts.push({ level: "soon", room: r.name, msg: `${r.name} will run out in about ${dleft.toFixed(1)} day(s)` });
+
+    // anomaly: today's use is far above this room's own 7-day habit
+    if (usage.avgDaily > 0.5 && usage.last24 > usage.avgDaily * 2)
+      alerts.push({ level: "spike", room: r.name, msg: `${r.name} used ${usage.last24.toFixed(1)} kWh in 24h — about ${(usage.last24 / usage.avgDaily).toFixed(1)}× its usual` });
+
+    if (tenant && tenant.rental_end <= in7 && tenant.rental_end >= d.toISOString()) {
+      const days = Math.max(0, Math.ceil((new Date(tenant.rental_end) - d) / 864e5));
+      alerts.push({ level: "expire", room: r.name, msg: `${tenant.name}'s rental in ${r.name} ends in ${days} day(s)` });
+    }
+  }
+
+  const order = { out: 0, soon: 1, low: 2, spike: 3, expire: 4 };
+  alerts.sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9));
+
+  res.json({
+    summary: {
+      revenue_month: Math.round(revenue_month),
+      kwh_delivered_month: Number(kwh_delivered_month.toFixed(1)),
+      kwh_used_month: Number(kwh_used_month.toFixed(1)),
+      rooms_total: rooms.length,
+      rooms_occupied: occupied,
+      rooms_out: out,
+    },
+    alerts,
+  });
+});
 app.post("/api/owner/rooms", requireOwner, (req, res) => {
   const {
     name,
