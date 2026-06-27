@@ -17,7 +17,7 @@ import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsFor
 import { startMeter } from "./meter.js";
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "6mb" })); // allow uploaded QRIS images
 
 // serve the two web pages straight from the repo root — no separate folder needed
 app.get("/", (_req, res) => res.sendFile("index.html", { root: "." }));
@@ -449,6 +449,8 @@ app.post("/api/super/setup", (req, res) => {
   if (existing.n > 0) return res.status(403).json({ error: "Master account already exists" });
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: "username and password required" });
+  const taken = db.prepare("SELECT 1 FROM owners WHERE username = ?").get(username);
+  if (taken) return res.status(409).json({ error: "That username is already used — pick a different one for the master account" });
   db.prepare("INSERT INTO owners (username, pass_hash, is_super, created_at) VALUES (?,?,1,?)")
     .run(username, hash(password), now());
   res.json({ ok: true });
@@ -500,6 +502,13 @@ app.post("/api/super/owners/:id/open", requireSuper, (req, res) => {
   const owner = db.prepare("SELECT id, username FROM owners WHERE id = ? AND COALESCE(is_super,0)=0").get(req.params.id);
   if (!owner) return res.status(404).json({ error: "Owner not found" });
   res.json({ token: createSession("owner", owner.id), username: owner.username });
+});
+
+// Surface real errors to the app instead of a generic 500, so problems are legible.
+app.use((err, _req, res, _next) => {
+  console.error("[error]", err.message);
+  if (res.headersSent) return;
+  res.status(err.type === "entity.too.large" ? 413 : 500).json({ error: err.message });
 });
 
 const PORT = process.env.PORT || 3000;
