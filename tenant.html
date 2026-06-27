@@ -112,6 +112,12 @@
   .recent .none{color:var(--muted);font-size:13px}
 
   .foot{text-align:center;color:#5b6b8c;font-size:11px;margin-top:18px}
+  .t-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-end;justify-content:center;z-index:50}
+  .t-overlay.show{display:flex}
+  @media(min-width:560px){.t-overlay{align-items:center;padding:24px}}
+  .t-modal{background:var(--card);width:100%;max-width:420px;border-radius:20px 20px 0 0;padding:22px;max-height:90vh;overflow:auto}
+  @media(min-width:560px){.t-modal{border-radius:20px}}
+  .t-modal h3{font-family:"Space Grotesk";margin:0 0 6px;font-size:18px}
 </style>
 </head>
 <body>
@@ -158,6 +164,8 @@
 
     <div class="alert" id="alert"></div>
 
+    <button class="btn" style="width:100%;margin-top:8px" onclick="openTopUp()" data-t="topup">Isi Listrik</button>
+
     <div class="facts">
       <div class="fact"><div class="l" data-t="validUntil">Berlaku sampai</div><div class="v" id="untilVal">—</div></div>
       <div class="fact"><div class="l" data-t="price">Harga</div><div class="v" id="priceVal">—</div></div>
@@ -188,7 +196,10 @@ const T={
     outTitle:"Listrik Anda habis",outBody:"Silakan top up ke pemilik kos agar listrik menyala kembali.",
     lowTitle:"Listrik menipis",lowBody:"Segera top up agar listrik tidak terputus.",
     wrong:"Username atau kode salah",ended:"Masa sewa sudah berakhir",cantReach:"Tidak dapat terhubung ke server",
-    fill:"Isi username dan kode"},
+    fill:"Isi username dan kode",
+    topup:"Isi Listrik",close:"Tutup",
+    topupHint:"Scan QRIS pemilik kos untuk membayar, lalu kabari pemilik agar listrik Anda ditambahkan.",
+    noPay:"Pemilik kos belum mengatur pembayaran. Silakan hubungi pemilik untuk mengisi listrik."},
   en:{loginTitle:"My Electricity",loginSub:"Sign in to check your room's balance",username:"Username",code:"Access code",
     signin:"Sign in",signout:"Sign out",left:"kWh left",validUntil:"Valid until",price:"Price",
     enableNotif:"🔔 Enable alerts",notifOn:"🔔 Alerts on",recent:"Recent usage",
@@ -196,9 +207,39 @@ const T={
     outTitle:"Your electricity has run out",outBody:"Please top up with your owner to switch the power back on.",
     lowTitle:"Running low",lowBody:"Top up soon so your power isn't cut off.",
     wrong:"Wrong username or code",ended:"This rental has ended",cantReach:"Can't reach the server",
-    fill:"Enter username and code"}
+    fill:"Enter username and code",
+    topup:"Top Up",close:"Close",
+    topupHint:"Scan your owner's QRIS to pay, then let them know so they add your kWh.",
+    noPay:"Your owner hasn't set up payment yet. Please contact them to top up."}
 };
 const tr=k=>T[LANG][k]||k;
+const escT=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function closeTopUp(){ document.getElementById('tOverlay').classList.remove('show'); }
+async function openTopUp(){
+  const ov=document.getElementById('tOverlay'), m=document.getElementById('tModal');
+  m.innerHTML=`<div style="text-align:center;color:var(--muted);padding:24px">…</div>`;
+  ov.classList.add('show');
+  try{
+    const p=await api('GET','/api/tenant/payment');
+    const note=p.payment_note?`<div style="font-size:13px;color:var(--text);background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin-bottom:12px">${escT(p.payment_note)}</div>`:'';
+    if(p.qris){
+      m.innerHTML=`<h3>${tr('topup')}</h3>
+        <p style="font-size:13px;color:var(--muted);margin:0 0 14px">${tr('topupHint')}</p>
+        <img src="${p.qris}" alt="QRIS" style="width:100%;max-width:280px;display:block;margin:0 auto 14px;border-radius:12px;background:#fff;padding:8px" />
+        ${note}
+        <button class="btn" style="width:100%;margin-top:0" onclick="closeTopUp()">${tr('close')}</button>`;
+    } else {
+      m.innerHTML=`<h3>${tr('topup')}</h3>
+        <p style="font-size:14px;color:var(--muted);margin:0 0 16px">${tr('noPay')}</p>
+        ${note}
+        <button class="btn" style="width:100%;margin-top:0" onclick="closeTopUp()">${tr('close')}</button>`;
+    }
+  }catch(e){
+    m.innerHTML=`<h3>${tr('topup')}</h3><p style="color:var(--out);font-size:14px">${escT(e.message)}</p>
+      <button class="btn" style="width:100%;margin-top:8px" onclick="closeTopUp()">${tr('close')}</button>`;
+  }
+}
 
 function applyLang(){
   document.querySelectorAll('[data-t]').forEach(el=>{ el.textContent=tr(el.dataset.t); });
@@ -299,5 +340,8 @@ async function doInstall(){ if(!deferredPrompt)return; deferredPrompt.prompt(); 
 })();
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}</script>
+<div class="t-overlay" id="tOverlay" onclick="if(event.target===this)closeTopUp()">
+  <div class="t-modal" id="tModal"></div>
+</div>
 </body>
 </html>
