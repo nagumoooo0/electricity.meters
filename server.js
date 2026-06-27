@@ -1,738 +1,606 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>GoElektrik Power — Control Room</title>
-<link rel="manifest" href="/manifest-owner.webmanifest" />
-<meta name="theme-color" content="#0e1726" />
-<link rel="apple-touch-icon" href="/icon-192.png" />
-<meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="GoElektrik" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-<style>
-  :root{
-    --canvas:#e9edf2;
-    --ink:#0e1726;
-    --ink-soft:#475569;
-    --line:#d6dde6;
-    --card:#ffffff;
-    --energy:#f59300;       /* electric amber */
-    --ok:#10b981;
-    --low:#f59e0b;
-    --out:#ef4444;
-    --off:#64748b;
-    --radius:16px;
-    --shadow:0 1px 2px rgba(14,23,38,.06), 0 8px 24px rgba(14,23,38,.06);
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0}
-  body{
-    font-family:Inter,system-ui,sans-serif;
-    background:var(--canvas);
-    color:var(--ink);
-    -webkit-font-smoothing:antialiased;
-    min-height:100vh;
-  }
-  .num{font-family:"Space Grotesk",Inter,sans-serif;font-feature-settings:"tnum" 1;}
+// server.js
+// The API. Two audiences:
+//   /api/owner/...   -> the landlord dashboard (full control)
+//   /api/tenant/...  -> the customer view (their balance + status)
 
-  /* ---------- top bar ---------- */
-  header{
-    background:var(--ink);
-    color:#fff;
-    padding:14px 18px;
-    display:flex;align-items:center;gap:10px;
-    position:sticky;top:0;z-index:20;
-    padding-top:max(14px,env(safe-area-inset-top));
-  }
-  .bolt{width:26px;height:26px;flex:none;color:var(--energy)}
-  .brand{font-family:"Space Grotesk";font-weight:700;font-size:17px;letter-spacing:-.01em}
-  .brand small{display:block;font-family:Inter;font-weight:400;font-size:11px;color:#9aa6b6;letter-spacing:.02em}
-  header .spacer{flex:1}
-  .who{font-size:13px;color:#c7cfda}
-  .link-btn{background:none;border:none;color:#9aa6b6;font:inherit;font-size:13px;cursor:pointer;padding:6px 8px;border-radius:8px}
-  .link-btn:hover{color:#fff;background:rgba(255,255,255,.08)}
+import "dotenv/config";
+import express from "express";
+import db, { now, getSetting, setSetting } from "./db.js";
+import {
+  hash,
+  verify,
+  createSession,
+  requireRole,
+  makeAccessCode,
+} from "./auth.js";
+import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsForOwner } from "./tuya.js";
+import { startMeter } from "./meter.js";
 
-  main{max-width:880px;margin:0 auto;padding:18px 16px 80px;}
+const app = express();
+app.use(express.json({ limit: "6mb" })); // allow uploaded QRIS images
 
-  /* ---------- summary strip ---------- */
-  .summary{
-    display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;
-  }
-  .stat{
-    background:var(--card);border:1px solid var(--line);border-radius:12px;
-    padding:10px 14px;flex:1;min-width:90px;
-  }
-  .stat .v{font-family:"Space Grotesk";font-weight:700;font-size:22px;line-height:1}
-  .stat .l{font-size:11px;color:var(--ink-soft);margin-top:4px;text-transform:uppercase;letter-spacing:.04em}
-  .stat.alert .v{color:var(--out)}
+// serve the two web pages straight from the repo root — no separate folder needed
+app.get("/", (_req, res) => res.sendFile("index.html", { root: "." }));
 
-  .toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
-  .toolbar h2{font-family:"Space Grotesk";font-size:15px;margin:0;letter-spacing:.02em;color:var(--ink-soft);text-transform:uppercase}
+const requireOwner = requireRole("owner");
+const requireTenant = requireRole("tenant");
+const requireSuper = requireRole("super");
 
-  /* ---------- buttons ---------- */
-  .btn{
-    font:inherit;font-weight:600;font-size:14px;border-radius:10px;border:1px solid var(--line);
-    background:var(--card);color:var(--ink);padding:9px 14px;cursor:pointer;
-    display:inline-flex;align-items:center;gap:7px;transition:transform .05s, background .15s;
-  }
-  .btn:active{transform:translateY(1px)}
-  .btn.primary{background:var(--energy);border-color:var(--energy);color:#231600}
-  .btn.primary:hover{filter:brightness(1.03)}
-  .btn.ghost{background:transparent}
-  .btn.danger{color:var(--out);border-color:#f3c2c2}
-  .btn.sm{padding:7px 11px;font-size:13px;border-radius:9px}
-  .btn:disabled{opacity:.5;cursor:not-allowed}
+// fetch a room ONLY if it belongs to this owner (data isolation)
+const ownerRoom = (roomId, ownerId) =>
+  db.prepare("SELECT * FROM rooms WHERE id = ? AND owner_id = ?").get(roomId, ownerId);
 
-  /* ---------- room cards ---------- */
-  .rooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
-  .room{
-    position:relative;background:var(--card);border:1px solid var(--line);
-    border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden;
-  }
-  .room .spine{position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--off)}
-  .room.s-ok .spine{background:var(--ok)} .room.s-low .spine{background:var(--low)} .room.s-out .spine{background:var(--out)}
-  /* live current pulse on powered rooms */
-  .room.live::after{
-    content:"";position:absolute;left:4px;right:0;top:0;height:2px;
-    background:linear-gradient(90deg,transparent, var(--energy), transparent);
-    background-size:50% 100%;background-repeat:no-repeat;
-    animation:flow 2.4s linear infinite;
-  }
-  @keyframes flow{from{background-position:-50% 0}to{background-position:150% 0}}
-  @media (prefers-reduced-motion: reduce){.room.live::after{animation:none;opacity:.5}}
-
-  .room .body{padding:16px 16px 14px 18px}
-  .room .top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
-  .room .name{font-family:"Space Grotesk";font-weight:600;font-size:17px;margin:0}
-  .pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
-  .pill.on{background:#dcfce7;color:#047857} .pill.off{background:#eef1f4;color:var(--off)}
-
-  .balance{margin:12px 0 4px}
-  .balance .v{font-family:"Space Grotesk";font-weight:700;font-size:34px;line-height:1}
-  .balance .u{font-size:14px;color:var(--ink-soft);font-weight:500;margin-left:4px}
-  .s-ok .balance .v{color:var(--ink)} .s-low .balance .v{color:var(--low)} .s-out .balance .v{color:var(--out)}
-  .statusline{font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;min-height:18px}
-  .statusline b{color:var(--ink)}
-  .liveload{font-size:12px;color:var(--energy);font-weight:600;margin:-6px 0 12px}
-  .predict{font-size:12px;color:var(--ink-soft);margin:-6px 0 12px;font-weight:500}
-  .predict.dim{opacity:.55;font-style:italic;font-weight:400}
-
-  .tenant{font-size:13px;color:var(--ink-soft);border-top:1px dashed var(--line);padding-top:11px;margin-top:2px}
-  .tenant .n{color:var(--ink);font-weight:500}
-  .tenant .none{color:var(--off)}
-
-  .actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:13px}
-  .meta{font-size:11px;color:#94a3b8;margin-top:11px;display:flex;justify-content:space-between;align-items:center;gap:8px}
-  .icowrap{display:flex;gap:4px}
-  .iconbtn{border:none;background:none;color:#94a3b8;cursor:pointer;padding:4px;border-radius:6px;line-height:0}
-  .iconbtn:hover{background:#f1f4f8;color:var(--ink)}
-  .iconbtn svg{width:17px;height:17px}
-
-  .empty{
-    background:var(--card);border:1px dashed var(--line);border-radius:var(--radius);
-    padding:46px 24px;text-align:center;color:var(--ink-soft);
-  }
-  .empty h3{font-family:"Space Grotesk";color:var(--ink);margin:0 0 6px}
-
-  /* ---------- login ---------- */
-  .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
-  .auth{background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);
-    width:100%;max-width:380px;padding:30px 26px}
-  .auth .logo{display:flex;align-items:center;gap:9px;margin-bottom:22px}
-  .auth .logo .bolt{color:var(--energy)}
-  .auth h1{font-family:"Space Grotesk";font-size:20px;margin:0;letter-spacing:-.01em}
-  .auth p.sub{margin:2px 0 0;font-size:13px;color:var(--ink-soft)}
-  label{display:block;font-size:12.5px;font-weight:500;color:var(--ink-soft);margin:14px 0 6px}
-  input,select{
-    width:100%;font:inherit;font-size:15px;padding:11px 12px;border:1px solid var(--line);
-    border-radius:11px;background:#fbfcfd;color:var(--ink);
-  }
-  input:focus,select:focus{outline:2px solid var(--energy);outline-offset:1px;border-color:transparent}
-  .auth .btn{width:100%;justify-content:center;margin-top:20px;padding:12px}
-  .auth .toggle{text-align:center;margin-top:16px;font-size:13px;color:var(--ink-soft)}
-  .auth .toggle a{color:var(--energy);font-weight:600;cursor:pointer;text-decoration:none}
-  .msg{font-size:13px;margin-top:14px;padding:10px 12px;border-radius:10px;display:none}
-  .msg.err{display:block;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca}
-  .msg.ok{display:block;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
-
-  /* ---------- modal ---------- */
-  .overlay{position:fixed;inset:0;background:rgba(14,23,38,.45);display:none;align-items:flex-end;justify-content:center;z-index:50;padding:0}
-  .overlay.show{display:flex}
-  @media(min-width:560px){.overlay{align-items:center;padding:24px}}
-  .modal{background:var(--card);width:100%;max-width:440px;border-radius:20px 20px 0 0;
-    padding:22px 22px 26px;box-shadow:0 -10px 40px rgba(0,0,0,.2);max-height:92vh;overflow:auto}
-  @media(min-width:560px){.modal{border-radius:20px}}
-  .modal h3{font-family:"Space Grotesk";margin:0 0 4px;font-size:18px}
-  .modal .desc{font-size:13px;color:var(--ink-soft);margin:0 0 16px}
-  .modal .row{display:flex;gap:10px;margin-top:18px}
-  .ins-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
-  .ins-stat{background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-  .ins-stat .v{font-family:"Space Grotesk";font-size:19px;font-weight:700;color:var(--ink)}
-  .ins-stat .l{font-size:11.5px;color:var(--ink-soft);margin-top:2px}
-  .ins-head{font-family:"Space Grotesk";font-size:13px;text-transform:uppercase;letter-spacing:.03em;color:var(--ink-soft);margin:4px 0 8px}
-  .ins-alerts{display:flex;flex-direction:column;gap:7px;max-height:230px;overflow:auto}
-  .ins-alert{display:flex;align-items:flex-start;gap:9px;font-size:13.5px;color:var(--ink);background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
-  .ins-alert .d{width:9px;height:9px;border-radius:50%;margin-top:4px;flex:none}
-  .ins-ok{font-size:13.5px;color:#1a7f5a;background:rgba(26,127,90,.08);border:1px solid rgba(26,127,90,.25);border-radius:10px;padding:11px 13px}
-  .modal .row .btn{flex:1;justify-content:center;padding:12px}
-  .preview{background:#fff7ec;border:1px solid #fde4bf;border-radius:11px;padding:11px 13px;
-    font-size:14px;margin-top:12px;color:#92400e}
-  .preview b{font-family:"Space Grotesk";font-size:17px}
-  .cred{background:#0e1726;color:#fff;border-radius:12px;padding:16px;margin:14px 0}
-  .cred .k{font-size:11px;color:#9aa6b6;text-transform:uppercase;letter-spacing:.05em;margin-top:10px}
-  .cred .k:first-child{margin-top:0}
-  .cred .val{font-family:"Space Grotesk";font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:10px}
-  .copy{background:rgba(255,255,255,.12);border:none;color:#fff;font:inherit;font-size:12px;padding:5px 9px;border-radius:7px;cursor:pointer}
-  .copy:hover{background:rgba(255,255,255,.22)}
-  .hint{font-size:12px;color:var(--ink-soft);margin-top:8px}
-  details.adv{margin-top:16px;border-top:1px solid var(--line);padding-top:6px}
-  details.adv summary{font-size:13px;color:var(--energy);font-weight:600;cursor:pointer;padding:8px 0;list-style:none}
-  details.adv summary::-webkit-details-marker{display:none}
-
-  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);
-    background:var(--ink);color:#fff;padding:12px 18px;border-radius:12px;font-size:14px;
-    opacity:0;transition:.25s;z-index:80;box-shadow:var(--shadow);pointer-events:none}
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-</style>
-</head>
-<body>
-
-<!-- =================== LOGIN =================== -->
-<div id="loginView" class="auth-wrap">
-  <div class="auth">
-    <div class="logo">
-      <svg class="bolt" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13.5H11l-1.5 8.5L20 9.5h-6.5L13 2z"/></svg>
-      <div><h1>GoElektrik Power</h1><p class="sub" id="authSub">Owner sign in</p></div>
-    </div>
-    <label for="u">Username</label>
-    <input id="u" autocomplete="username" />
-    <label for="p" id="pLabel">Password</label>
-    <input id="p" type="password" autocomplete="current-password" />
-    <button class="btn primary" id="authBtn" onclick="doAuth()">Sign in</button>
-    <div class="msg" id="authMsg"></div>
-    <div class="toggle" id="authToggle">
-      First time here? <a onclick="toggleSetup(true)">Create your owner account</a>
-    </div>
-  </div>
-</div>
-
-<!-- =================== APP =================== -->
-<div id="appView" style="display:none">
-  <header>
-    <svg class="bolt" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13.5H11l-1.5 8.5L20 9.5h-6.5L13 2z"/></svg>
-    <div class="brand">GoElektrik Power<small>Control Room</small></div>
-    <div class="spacer"></div>
-    <span class="who" id="who"></span>
-    <button class="link-btn" onclick="logout()">Sign out</button>
-  </header>
-
-  <main>
-    <div class="summary" id="summary"></div>
-    <div class="toolbar">
-      <h2>Rooms</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn sm" onclick="openInsights()">📊 Insights</button>
-        <button class="btn sm" onclick="openTuyaSetup()">🔌 Connect device</button>
-        <button class="btn sm" onclick="openPaymentSetup()">💳 Payment</button>
-        <button class="btn primary sm" onclick="openRoomForm()">+ Add room</button>
-      </div>
-    </div>
-    <div class="rooms" id="rooms"></div>
-  </main>
-</div>
-
-<!-- modal + toast -->
-<div class="overlay" id="overlay" onclick="if(event.target===this)closeModal()">
-  <div class="modal" id="modal"></div>
-</div>
-<div class="toast" id="toast"></div>
-
-<script>
-const $ = (s,el=document)=>el.querySelector(s);
-let TOKEN = (()=>{ try{return localStorage.getItem('ge_token')||''}catch{return ''} })();
-let SETUP_MODE = false;
-let ROOMS = [];
-
-function saveToken(t){ TOKEN=t; try{localStorage.setItem('ge_token',t)}catch{} }
-function clearToken(){ TOKEN=''; try{localStorage.removeItem('ge_token')}catch{} }
-
-const idr = n => 'Rp ' + new Intl.NumberFormat('id-ID').format(Math.round(n||0));
-const kwh = n => Number(n||0).toFixed(2);
-const fmtDate = iso => new Date(iso).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
-const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-
-async function api(method, path, body){
-  let res;
-  try{
-    res = await fetch(path,{
-      method,
-      headers:{'Content-Type':'application/json', ...(TOKEN?{Authorization:'Bearer '+TOKEN}:{})},
-      body: body?JSON.stringify(body):undefined
-    });
-  }catch(e){ throw new Error("Can't reach the server. Is the backend running?"); }
-  let data={}; try{ data = await res.json(); }catch{}
-  if(res.status===401){ logout(); throw new Error(data.error||'Session expired — sign in again'); }
-  if(!res.ok) throw new Error(data.error||'Something went wrong');
-  return data;
+// --- usage intelligence: learn each room's habits from its real consumption ---
+function roomUsage(roomId) {
+  const d7 = new Date(Date.now() - 7 * 864e5).toISOString();
+  const d1 = new Date(Date.now() - 1 * 864e5).toISOString();
+  const sum7 = db.prepare("SELECT COALESCE(SUM(kwh_used),0) s FROM consumption_log WHERE room_id=? AND created_at>=?").get(roomId, d7).s;
+  const sum1 = db.prepare("SELECT COALESCE(SUM(kwh_used),0) s FROM consumption_log WHERE room_id=? AND created_at>=?").get(roomId, d1).s;
+  return { avgDaily: sum7 / 7, last24: sum1 };
+}
+function predictDaysLeft(balance, avgDaily) {
+  if (!avgDaily || avgDaily <= 0) return null;     // not enough history yet
+  return Math.max(0, balance / avgDaily);
 }
 
-/* ---------------- auth ---------------- */
-function toggleSetup(on){
-  SETUP_MODE=on;
-  $('#authSub').textContent = on?'Create owner account':'Owner sign in';
-  $('#authBtn').textContent = on?'Create account':'Sign in';
-  $('#pLabel').textContent  = on?'Choose a password':'Password';
-  $('#p').setAttribute('autocomplete', on?'new-password':'current-password');
-  $('#authToggle').innerHTML = on
-    ? `Already set up? <a onclick="toggleSetup(false)">Sign in instead</a>`
-    : `First time here? <a onclick="toggleSetup(true)">Create your owner account</a>`;
-  showAuthMsg('');
-}
-function showAuthMsg(text, ok){
-  const m=$('#authMsg'); m.className='msg'+(text?(ok?' ok':' err'):''); m.textContent=text;
-}
-async function doAuth(){
-  const username=$('#u').value.trim(), password=$('#p').value;
-  if(!username||!password){ showAuthMsg('Enter a username and password.'); return; }
-  $('#authBtn').disabled=true;
-  try{
-    if(SETUP_MODE){
-      await api('POST','/api/owner/setup',{username,password});
-      showAuthMsg('Account created. Signing you in…', true);
+// master console (super-admin) page
+app.get("/master", (_req, res) => res.sendFile("master.html", { root: "." }));
+
+// ---------- health ----------
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, time: now() });
+});
+
+// tenant app gets a clean URL: <your-url>/tenant
+app.get("/tenant", (_req, res) => res.sendFile("tenant.html", { root: "." }));
+
+/* ---------- PWA: makes the site installable as a real app ---------- */
+const ICON_192 = "iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAYAAABS3GwHAAACOUlEQVR42u3dsa2EMBBFUaAAUkQDrpKQKmmAMiAlQrIgsGfOKWH17qy10tcf56VcAyQ1+QgQAAgABAACAAGAAEAAIAAQAAgABAACAAGAAEAAIAAQAAgABAACAAGAAEAAIAAQAAgABAACAAGAAEAAIAAQAAgABAACAAGAAEAAIAAQAAgABAACAAGAAEAAIAAQAAgABIAAQAA04twOH4IAjB8BgABcfwRg/AjA+BEACMD1RwCBxy8MAbj8CAAE4PojAONHAMaPAEAArj8CMH4EYPwIAATg+iMA40cAxo8AQACuPwLoc/xiEoDLjwBAAK4/AjB+BGD8CAD+Ms5LuXwMrv+6F98AGL8AMH4BkEH28Qsg+fVHAJ4+AsD4BYB3vwCIff2NXwDGjwAyvvsRgHc/AvD0QQDGjwCMHwF48wuASNff+AWQ+ulDHX8RFig21983gHc/Ash2/Y1fAC4/AjB+BAACcP0RgPEjgBb8+QuQ8QvA5UcAxo8AjB8BgABcfwTQoi+/ABm/AFx+BGD8CMD4EQAIwPVHAD2o+QXI+AXg8iMA40cAxo8AjB8BgAB69PYLkOsvAE8fBGD8CMD4EYDxIwAQQATPX4BcfwF4+iAA46dF/kUSvgFAACAAEAAIAAQAAgABgABAACAAEAAIAAQAAgABgABAACAAEAAIAAQAAgABgABAACAAEAAIAAQAAgABgABAACAAEAAIAAQAAgABgABAACAAEAAIAAQAAgABgABAACAABAACgJxuuDuP4ol/rcwAAAAASUVORK5CYII=";
+const ICON_512 = "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAYAAAD0eNT6AAAImUlEQVR42u3bsbHqMBRFUYkCnGpoQFUSUiUNUIZIHTEYbCzprlXB/07OvsxTXkptCQAI5eITAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAAAQAD4BAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAABAAAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAzOF5e/gIIAAA4w8IAABAAACuf0AAAMYfEACA8QcEAAAgAADXPyAAAOMPCADgzPEXByAAAAABAMx+/QMCADD+gAAAjD8gAAAAAQC4/gEBABh/QAAAxh8QAACAAABc/4AAAIw/IAAA4w8IAABAAACuf0AAgPEHEABg/AUFCAAAQAAArn9AAADGHxAAgPEHBAAAIAAA1z8gAADjDwgAwPgDAgAAEACA6x8QAIDxBwQAYPwBAQAACABw/QMIADD+AAIAjD+AAACECAgAnwCMLiAAAOMPCADA+AMCAAAQAIDrHxAAgPEHBABg/AEBAAAIAMD1DwgAwPgDAgCMP4AAAAAEALj+AQQAGH8AAQDGH0AAAAACAFz//v2AAADjCQgAwPgDAgAAEACA6x8QAIDxBwQAYPwBAQAACABw/QMIADD+AAIAjD+AAAAABAC4/gEEABh/AAEAxh9AAAAAAgBc//7PgAAAQwggAMD4AwIAABAAgOsfEACA8QcEABh/AAEAAAwlL6U2nwFc/xzjeq8+An4BAOOP8QcBAMYf4w8CAMD4gwAA1z+AAADjj+sfBAAYf4w/CAAA4w8CAFz/GH8QAGD8Mf4gAMD4AwLAJwBw/SMAwPUPxh8BAMYfjD8CAIw/xt9HQAAAGH8QAOD6BxAAYPxx/YMAAOOP8QcBAGD8QQCA6x/jDwIAjD/GHwQAGH8AAQDg+gcBAK5/jD8IADD+GH8QABh/44/xBwEAYPxBAOD6x/j7CAgAMP4AAgCMP65/EAAAxh8EALj+Mf4gAMD4Y/xBAIDxx/iDAAAABAC4/nH9gwAA44/xBwEAxh/jDwIAwPiDAADXP8YfBADGHwABgPEH1z8IAMD4AwIA1z/GH0gppZSXUpvPAALJ+INfAACMPwgAwPVv/EEAAAACAMD1DwIAwPiDAAAw/iAAAIw/CABgH1FeABh/EAAAgAAAXP+AAACMPyAAAOMPCADA+IMA8AlgbLO+ADD+IAAAAAEAzM71DwIAMP6AAACMPyAAAOMPCACIZpYXAMYfBAAAIACA2bn+QQAAxh8QAIDxBwQAYPwBAQDRjfoCwPiDAABc/oAAAAAEAOD6BwQAYPwBAQAYf0AAQCyjvAAw/iAAAJc/IAAAAAEAuP4BAQAYf0AAAMYfEAAQW68vAIw/CADA5Q8IAABAAACuf0AAAMYfEACA8QcEALDWywsA4w8CAHD5AwIAABAAgOsfEACA8QcEALDBmX8AaPxBAAAuf0AAAMYfEACA8QcEAAAgAADXPyAAgE/98wWA8QcBALj8AQEAGH9AAADGHxAAAIAAAFz/gAAAvnXkCwDjDwIAcPkDAgAw/oAAAIw/IAAAAAEAuP4BAQDsZc8XAMYfEADg8gcEAGD8AQEAGH9AAADGHxAAAIAAAI7yywsA1z8gACAY4w8IADD+AAIAjD+AAADjDwgAAEAAACfa8gLA9Q8IAAjG+AMCAIw/gAAA4w8gAMD4AwgAABAAQEfevQBw/QMCAIIx/oAAAOMPIADA+AMIADD+AAIAABAA0LH1CwDXPyAAIBjjDwgAMP4Au8tLqc1nAAC/AAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAQAACAAAAABAAAIAABAAAAAAgAAEAAAgAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAIAABAAAIAAAAAEAAAgAAAAAQAACAAAoC8v+jBqcbauZQsAAAAASUVORK5CYII=";
+app.get("/icon-192.png", (_q, res) => res.type("png").send(Buffer.from(ICON_192, "base64")));
+app.get("/icon-512.png", (_q, res) => res.type("png").send(Buffer.from(ICON_512, "base64")));
+
+const manifest = (name, short, start, theme, bg) => ({
+  name, short_name: short, start_url: start, scope: "/", display: "standalone",
+  background_color: bg, theme_color: theme, orientation: "portrait",
+  icons: [
+    { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
+    { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+  ],
+});
+app.get("/manifest-owner.webmanifest", (_q, res) =>
+  res.type("application/manifest+json").send(JSON.stringify(
+    manifest("GoElektrik Power", "GoElektrik", "/", "#0e1726", "#e9edf2"))));
+app.get("/manifest-tenant.webmanifest", (_q, res) =>
+  res.type("application/manifest+json").send(JSON.stringify(
+    manifest("Listrik Saya \u2014 GoElektrik", "Listrik Saya", "/tenant", "#0e1726", "#0e1726"))));
+
+const SW = `const C='ge-v1';
+self.addEventListener('install',e=>self.skipWaiting());
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch',e=>{
+  if(e.request.method!=='GET')return;
+  e.respondWith(fetch(e.request).then(r=>{const c=r.clone();caches.open(C).then(x=>x.put(e.request,c)).catch(()=>{});return r;}).catch(()=>caches.match(e.request)));
+});`;
+app.get("/sw.js", (_q, res) => res.type("application/javascript").send(SW));
+
+
+// ---------- one-time owner setup ----------
+// Call this once to create the landlord login. After that it's locked.
+app.post("/api/owner/setup", (req, res) => {
+  const existing = db.prepare("SELECT COUNT(*) AS n FROM owners").get();
+  if (existing.n > 0) return res.status(403).json({ error: "Owner already exists" });
+  const { username, password } = req.body || {};
+  if (!username || !password)
+    return res.status(400).json({ error: "username and password required" });
+  db.prepare(
+    "INSERT INTO owners (username, pass_hash, created_at) VALUES (?,?,?)"
+  ).run(username, hash(password), now());
+  res.json({ ok: true });
+});
+
+// ---------- owner login ----------
+app.post("/api/owner/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const owner = db
+    .prepare("SELECT * FROM owners WHERE username = ? AND COALESCE(is_super,0) = 0")
+    .get(username);
+  if (!owner || !verify(password, owner.pass_hash))
+    return res.status(401).json({ error: "Wrong username or password" });
+  res.json({ token: createSession("owner", owner.id), username });
+});
+
+// ---------- tenant login ----------
+app.post("/api/tenant/login", (req, res) => {
+  const { username, code } = req.body || {};
+  const tenant = db.prepare("SELECT * FROM tenants WHERE username = ?").get(username);
+  if (!tenant || !verify(code, tenant.access_hash))
+    return res.status(401).json({ error: "Wrong username or code" });
+  if (tenant.status !== "active")
+    return res.status(403).json({ error: "This rental has ended" });
+  res.json({ token: createSession("tenant", tenant.id), name: tenant.name });
+});
+
+/* ======================================================================
+   OWNER ROUTES
+   ====================================================================== */
+
+// Dashboard: every room with its balance, status, and current tenant.
+app.get("/api/owner/rooms", requireOwner, (req, res) => {
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id = ? ORDER BY id").all(req.subjectId);
+  const data = rooms.map((r) => {
+    const tenant = db
+      .prepare("SELECT id, name, username, rental_start, rental_end, status FROM tenants WHERE room_id = ? AND status = 'active'")
+      .get(r.id);
+    const usage = roomUsage(r.id);
+    const dleft = predictDaysLeft(r.balance_kwh, usage.avgDaily);
+    return {
+      id: r.id,
+      name: r.name,
+      tuya_device_id: r.tuya_device_id,
+      switch_code: r.switch_code,
+      energy_code: r.energy_code,
+      energy_divisor: r.energy_divisor,
+      price_per_kwh: r.price_per_kwh,
+      balance_kwh: Number(r.balance_kwh.toFixed(3)),
+      status: r.status, // ok | low | out
+      is_on: !!r.is_on,
+      live_power: r.live_power,
+      live_current: r.live_current,
+      live_at: r.live_at,
+      avg_daily_kwh: Number(usage.avgDaily.toFixed(2)),
+      days_left: dleft === null ? null : Number(dleft.toFixed(1)),
+      tenant: tenant || null,
+    };
+  });
+  res.json({ rooms: data });
+});
+
+// Insights: a money + usage report and smart, proactive alerts for this owner.
+app.get("/api/owner/insights", requireOwner, (req, res) => {
+  const oid = req.subjectId;
+  const d = new Date();
+  const startMonth = new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
+  const in7 = new Date(Date.now() + 7 * 864e5).toISOString();
+
+  const revenue_month = db.prepare(
+    `SELECT COALESCE(SUM(t.idr_amount),0) v FROM transactions t JOIN rooms r ON t.room_id=r.id
+     WHERE r.owner_id=? AND t.type='topup' AND t.created_at>=?`).get(oid, startMonth).v;
+  const kwh_delivered_month = db.prepare(
+    `SELECT COALESCE(SUM(t.kwh_amount),0) v FROM transactions t JOIN rooms r ON t.room_id=r.id
+     WHERE r.owner_id=? AND t.type IN ('topup','add') AND t.created_at>=?`).get(oid, startMonth).v;
+  const kwh_used_month = db.prepare(
+    `SELECT COALESCE(SUM(c.kwh_used),0) v FROM consumption_log c JOIN rooms r ON c.room_id=r.id
+     WHERE r.owner_id=? AND c.created_at>=?`).get(oid, startMonth).v;
+
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id=? ORDER BY id").all(oid);
+  let occupied = 0, out = 0;
+  const alerts = [];
+
+  for (const r of rooms) {
+    const tenant = db.prepare("SELECT name, rental_end FROM tenants WHERE room_id=? AND status='active'").get(r.id);
+    if (tenant) occupied++;
+    if (r.status === "out") { out++; alerts.push({ level: "out", room: r.name, msg: `${r.name} is out of electricity` }); }
+    else if (r.status === "low") alerts.push({ level: "low", room: r.name, msg: `${r.name} is running low` });
+
+    const usage = roomUsage(r.id);
+    const dleft = predictDaysLeft(r.balance_kwh, usage.avgDaily);
+    if (dleft !== null && r.balance_kwh > 0 && dleft <= 3)
+      alerts.push({ level: "soon", room: r.name, msg: `${r.name} will run out in about ${dleft.toFixed(1)} day(s)` });
+
+    // anomaly: today's use is far above this room's own 7-day habit
+    if (usage.avgDaily > 0.5 && usage.last24 > usage.avgDaily * 2)
+      alerts.push({ level: "spike", room: r.name, msg: `${r.name} used ${usage.last24.toFixed(1)} kWh in 24h — about ${(usage.last24 / usage.avgDaily).toFixed(1)}× its usual` });
+
+    if (tenant && tenant.rental_end <= in7 && tenant.rental_end >= d.toISOString()) {
+      const days = Math.max(0, Math.ceil((new Date(tenant.rental_end) - d) / 864e5));
+      alerts.push({ level: "expire", room: r.name, msg: `${tenant.name}'s rental in ${r.name} ends in ${days} day(s)` });
     }
-    const r = await api('POST','/api/owner/login',{username,password});
-    saveToken(r.token);
-    enterApp(r.username);
-  }catch(e){ showAuthMsg(e.message); }
-  finally{ $('#authBtn').disabled=false; }
-}
-function enterApp(name){
-  $('#loginView').style.display='none';
-  $('#appView').style.display='block';
-  $('#who').textContent = name||'';
-  loadRooms();
-}
-function logout(){
-  clearToken();
-  $('#appView').style.display='none';
-  $('#loginView').style.display='flex';
-  $('#u').value=''; $('#p').value=''; showAuthMsg('');
-}
-
-/* ---------------- rooms ---------------- */
-async function loadRooms(){
-  try{
-    const {rooms} = await api('GET','/api/owner/rooms');
-    ROOMS = rooms; render();
-  }catch(e){ toast(e.message); }
-}
-function render(){
-  // summary
-  const total=ROOMS.length, out=ROOMS.filter(r=>r.status==='out').length, low=ROOMS.filter(r=>r.status==='low').length;
-  $('#summary').innerHTML = total ? `
-    <div class="stat"><div class="v num">${total}</div><div class="l">Rooms</div></div>
-    <div class="stat${low?' ':''}"><div class="v num" style="color:${low?'var(--low)':'inherit'}">${low}</div><div class="l">Running low</div></div>
-    <div class="stat${out?' alert':''}"><div class="v num">${out}</div><div class="l">Out of power</div></div>` : '';
-
-  const wrap=$('#rooms');
-  if(!total){
-    wrap.innerHTML = `<div class="empty"><h3>No rooms yet</h3>
-      <p>Add your first room and link its Tuya breaker to start tracking electricity.</p>
-      <button class="btn primary" style="margin-top:14px" onclick="openRoomForm()">+ Add room</button></div>`;
-    return;
   }
-  wrap.innerHTML = ROOMS.map(roomCard).join('');
-}
-function statusText(r){
-  if(r.status==='out') return `<b>Out of power</b> — relay off`;
-  if(r.status==='low') return `Running low`;
-  return r.is_on ? `Powered` : `Power off`;
-}
-function roomCard(r){
-  const live = r.is_on && r.status!=='out' ? ' live':'';
-  const t = r.tenant;
-  const liveHTML = (r.is_on && r.live_power!=null)
-    ? `<div class="liveload">≈ ${Math.round(r.live_power)} W now</div>` : '';
-  const tenantHTML = t
-    ? `<div class="tenant"><span class="n">${esc(t.name)}</span> · until ${fmtDate(t.rental_end)}</div>`
-    : `<div class="tenant"><span class="none">No tenant assigned</span></div>`;
-  const tenantActions = t
-    ? `<button class="btn sm ghost" onclick="openExtend(${t.id},'${esc(t.name)}')">Extend</button>
-       <button class="btn sm ghost" onclick="checkout(${r.id},'${esc(t.name)}')">Check out</button>`
-    : `<button class="btn sm ghost" onclick="openAddTenant(${r.id})">Add tenant</button>`;
-  return `
-  <div class="room s-${r.status}${live}">
-    <div class="spine"></div>
-    <div class="body">
-      <div class="top">
-        <h3 class="name">${esc(r.name)}</h3>
-        <span class="pill ${r.is_on?'on':'off'}">${r.is_on?'Power on':'Power off'}</span>
-      </div>
-      <div class="balance"><span class="v num">${kwh(r.balance_kwh)}</span><span class="u">kWh left</span></div>
-      <div class="statusline">${statusText(r)} · ${idr(r.price_per_kwh)}/kWh</div>
-      ${r.days_left!=null && r.balance_kwh>0 ? `<div class="predict">≈ ${r.days_left} days left at recent usage</div>` : (r.balance_kwh>0 ? `<div class="predict dim">learning usage…</div>` : '')}
-      ${liveHTML}
-      <div class="actions">
-        <button class="btn sm primary" onclick="openTopup(${r.id})">Top up</button>
-        <button class="btn sm" onclick="openAddKwh(${r.id})">Add kWh</button>
-        <button class="btn sm ghost" onclick="togglePower(${r.id}, ${r.is_on?0:1})">${r.is_on?'Turn off':'Turn on'}</button>
-        ${tenantActions}
-      </div>
-      ${tenantHTML}
-      <div class="meta">
-        <span>${r.tuya_device_id?('Device '+esc(r.tuya_device_id.slice(0,10))+'…'):'No device linked'}</span>
-        <span class="icowrap">
-          <button class="iconbtn" title="Room settings" onclick="openRoomForm(${r.id})">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
-          <button class="iconbtn" title="Delete room" onclick="deleteRoom(${r.id},'${esc(r.name)}')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
-          </button>
-        </span>
-      </div>
-    </div>
-  </div>`;
-}
 
-/* ---------------- modal plumbing ---------------- */
-function openModal(html){ $('#modal').innerHTML=html; $('#overlay').classList.add('show'); }
-function closeModal(){ $('#overlay').classList.remove('show'); }
-function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2600); }
-function roomById(id){ return ROOMS.find(r=>r.id===id); }
+  const order = { out: 0, soon: 1, low: 2, spike: 3, expire: 4 };
+  alerts.sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9));
 
-/* ---- top up (rupiah) ---- */
-function openTopup(id){
-  const r=roomById(id);
-  openModal(`
-    <h3>Top up — ${esc(r.name)}</h3>
-    <p class="desc">Enter the rupiah the tenant paid. It converts to kWh at ${idr(r.price_per_kwh)}/kWh.</p>
-    <label>Amount paid (Rp)</label>
-    <input id="m_idr" type="number" inputmode="numeric" placeholder="e.g. 100000" oninput="topupPreview(${r.price_per_kwh})" />
-    <div class="preview" id="m_prev">That adds <b>0.00 kWh</b></div>
-    <div class="row">
-      <button class="btn ghost" onclick="closeModal()">Cancel</button>
-      <button class="btn primary" onclick="submitTopup(${id})">Confirm top up</button>
-    </div>`);
-}
-function topupPreview(price){
-  const v=Number($('#m_idr').value||0);
-  $('#m_prev').innerHTML = `That adds <b>${kwh(v/price)} kWh</b>`;
-}
-async function submitTopup(id){
-  const idrAmount=Number($('#m_idr').value||0);
-  if(idrAmount<=0){ toast('Enter an amount'); return; }
-  try{ const r=await api('POST',`/api/owner/rooms/${id}/topup`,{idr_amount:idrAmount});
-    closeModal(); toast(`Added ${kwh(r.added_kwh)} kWh`); loadRooms();
-  }catch(e){ toast(e.message); }
-}
+  res.json({
+    summary: {
+      revenue_month: Math.round(revenue_month),
+      kwh_delivered_month: Number(kwh_delivered_month.toFixed(1)),
+      kwh_used_month: Number(kwh_used_month.toFixed(1)),
+      rooms_total: rooms.length,
+      rooms_occupied: occupied,
+      rooms_out: out,
+    },
+    alerts,
+  });
+});
+app.post("/api/owner/rooms", requireOwner, (req, res) => {
+  const {
+    name,
+    tuya_device_id = null,
+    switch_code = "switch",
+    energy_code = "forward_energy_total",
+    energy_divisor = 100,
+    price_per_kwh = 1500,
+  } = req.body || {};
+  if (!name) return res.status(400).json({ error: "name required" });
+  const info = db
+    .prepare(
+      `INSERT INTO rooms (name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, owner_id, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`
+    )
+    .run(name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, req.subjectId, now());
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
 
-/* ---- add kWh directly ---- */
-function openAddKwh(id){
-  const r=roomById(id);
-  openModal(`
-    <h3>Add electricity — ${esc(r.name)}</h3>
-    <p class="desc">Add kWh directly to this room (no payment recorded).</p>
-    <label>kWh to add</label>
-    <input id="m_kwh" type="number" inputmode="decimal" placeholder="e.g. 50" />
-    <div class="row">
-      <button class="btn ghost" onclick="closeModal()">Cancel</button>
-      <button class="btn primary" onclick="submitAddKwh(${id})">Add kWh</button>
-    </div>`);
-}
-async function submitAddKwh(id){
-  const v=Number($('#m_kwh').value||0);
-  if(v<=0){ toast('Enter a kWh amount'); return; }
-  try{ const r=await api('POST',`/api/owner/rooms/${id}/add-electricity`,{kwh:v});
-    closeModal(); toast(`Balance now ${kwh(r.balance_kwh)} kWh`); loadRooms();
-  }catch(e){ toast(e.message); }
-}
-
-/* ---- power toggle ---- */
-async function togglePower(id,on){
-  try{ await api('POST',`/api/owner/rooms/${id}/switch`,{on:!!on});
-    toast(on?'Turning on':'Turning off'); loadRooms();
-  }catch(e){ toast(e.message); }
-}
-
-/* ---- add tenant ---- */
-function openAddTenant(roomId){
-  const r=roomById(roomId);
-  openModal(`
-    <h3>Add tenant — ${esc(r.name)}</h3>
-    <p class="desc">Create a login for the person renting this room.</p>
-    <label>Tenant name</label>
-    <input id="m_name" placeholder="e.g. Budi" />
-    <label>Rental length</label>
-    <select id="m_months">
-      <option value="1">1 month</option><option value="2">2 months</option>
-      <option value="3">3 months</option><option value="6">6 months</option>
-      <option value="12">12 months</option>
-    </select>
-    <div class="row">
-      <button class="btn ghost" onclick="closeModal()">Cancel</button>
-      <button class="btn primary" onclick="submitTenant(${roomId})">Create login</button>
-    </div>`);
-}
-async function submitTenant(roomId){
-  const name=$('#m_name').value.trim(), months=$('#m_months').value;
-  if(!name){ toast('Enter a name'); return; }
-  try{
-    const r=await api('POST','/api/owner/tenants',{room_id:roomId,name,months});
-    const wa = encodeURIComponent(
-      `Halo ${name}! Ini akun listrik kamar Anda di GoElektrik Power.\n\nUsername: ${r.username}\nKode: ${r.code}\n\nLogin untuk cek sisa listrik kapan saja. Top up lewat saya ya. Terima kasih!`);
-    openModal(`
-      <h3>Login created</h3>
-      <p class="desc">Give these to ${esc(name)}. The code is shown only once — copy it now.</p>
-      <div class="cred">
-        <div class="k">Username</div>
-        <div class="val">${esc(r.username)} <button class="copy" onclick="copyText('${esc(r.username)}')">Copy</button></div>
-        <div class="k">Access code</div>
-        <div class="val">${esc(r.code)} <button class="copy" onclick="copyText('${esc(r.code)}')">Copy</button></div>
-      </div>
-      <a class="btn primary" style="width:100%;justify-content:center" href="https://wa.me/?text=${wa}" target="_blank" rel="noopener">Send on WhatsApp</a>
-      <button class="btn ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="closeModal();loadRooms()">Done</button>`);
-  }catch(e){ toast(e.message); }
-}
-
-/* ---- extend duration ---- */
-function openExtend(tenantId,name){
-  openModal(`
-    <h3>Extend rental — ${esc(name)}</h3>
-    <p class="desc">Add time to this tenant's rental.</p>
-    <label>Extend by</label>
-    <select id="m_ext">
-      <option value="1">1 month</option><option value="2">2 months</option>
-      <option value="3">3 months</option><option value="6">6 months</option>
-      <option value="12">12 months</option>
-    </select>
-    <div class="row">
-      <button class="btn danger" onclick="endRental(${tenantId},'${esc(name)}')">End rental</button>
-      <button class="btn primary" onclick="submitExtend(${tenantId})">Extend</button>
-    </div>`);
-}
-async function submitExtend(id){
-  const months=$('#m_ext').value;
-  try{ const r=await api('POST',`/api/owner/tenants/${id}/extend`,{months});
-    closeModal(); toast(`Now until ${fmtDate(r.rental_end)}`); loadRooms();
-  }catch(e){ toast(e.message); }
-}
-async function endRental(id,name){
-  if(!confirm(`End the rental for ${name}? Their login stops working.`)) return;
-  try{ await api('DELETE',`/api/owner/tenants/${id}`); closeModal(); toast('Rental ended'); loadRooms(); }
-  catch(e){ toast(e.message); }
-}
-
-/* ---- add / edit room ---- */
-function openRoomForm(id){
-  const r = id?roomById(id):null;
-  const editing = !!r;
-  openModal(`
-    <h3>${editing?'Room settings':'Add room'}</h3>
-    <p class="desc">${editing?'Update this room and its Tuya device.':'Name the room and set its price. Link the Tuya device below.'}</p>
-    <label>Room name</label>
-    <input id="r_name" placeholder="e.g. Room 1" value="${editing?esc(r.name):''}" />
-    <label>Price per kWh (Rp)</label>
-    <input id="r_price" type="number" inputmode="numeric" value="${editing?r.price_per_kwh:1500}" />
-    <details class="adv" ${editing?'':'open'}>
-      <summary>Link Tuya device</summary>
-      <label>Tuya device ID</label>
-      <input id="r_dev" placeholder="from the Smart Life app" value="${editing?esc(r.tuya_device_id||''):''}" />
-      <label>Switch code <span class="hint">(relay on/off DP)</span></label>
-      <input id="r_sw" value="${editing?esc(r.switch_code||'switch'):'switch'}" />
-      <label>Energy code <span class="hint">(cumulative kWh DP)</span></label>
-      <input id="r_en" value="${editing?esc(r.energy_code||'forward_energy_total'):'forward_energy_total'}" />
-      <label>Reading divisor <span class="hint">(raw → kWh; usually 100)</span></label>
-      <input id="r_div" type="number" value="${editing?(r.energy_divisor??100):100}" />
-    </details>
-    <div class="row">
-      <button class="btn ghost" onclick="closeModal()">Cancel</button>
-      <button class="btn primary" onclick="submitRoom(${id||0})">${editing?'Save':'Add room'}</button>
-    </div>`);
-}
-async function submitRoom(id){
-  const payload={
-    name:$('#r_name').value.trim(),
-    price_per_kwh:Number($('#r_price').value||1500),
-    tuya_device_id:$('#r_dev').value.trim()||null,
-    switch_code:$('#r_sw').value.trim()||'switch',
-    energy_code:$('#r_en').value.trim()||'forward_energy_total',
-    energy_divisor:Number($('#r_div').value||100),
-  };
-  if(!payload.name){ toast('Enter a room name'); return; }
-  try{
-    if(id) await api('PATCH',`/api/owner/rooms/${id}`,payload);
-    else   await api('POST','/api/owner/rooms',payload);
-    closeModal(); toast(id?'Room updated':'Room added'); loadRooms();
-  }catch(e){ toast(e.message); }
-}
-async function deleteRoom(id,name){
-  if(!confirm(`Delete ${name}? This removes the room and its tenant.`)) return;
-  try{ await api('DELETE',`/api/owner/rooms/${id}`); toast('Room deleted'); loadRooms(); }
-  catch(e){ toast(e.message); }
-}
-async function checkout(roomId,name){
-  if(!confirm(`Check out ${name}?\n\nThis cuts the power, sets the balance to 0 (any leftover kWh counts as your revenue), and frees the room for the next tenant. This can't be undone.`)) return;
-  try{ const r=await api('POST',`/api/owner/rooms/${roomId}/checkout`);
-    toast(r.burnt_kwh>0?`Checked out · ${kwh(r.burnt_kwh)} kWh kept`:'Checked out'); loadRooms();
-  }catch(e){ toast(e.message); }
-}
-
-/* ---------------- Insights (reports + smart alerts) ---------------- */
-async function openInsights(){
-  openModal(`<h3>Insights</h3><p class="desc">Loading your report…</p>`);
-  let data;
-  try{ data=await api('GET','/api/owner/insights'); }
-  catch(e){ openModal(`<h3>Insights</h3><p class="desc" style="color:var(--out)">${esc(e.message)}</p><div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`); return; }
-  const s=data.summary;
-  const occ = s.rooms_total ? Math.round(s.rooms_occupied/s.rooms_total*100) : 0;
-  const stat=(v,l)=>`<div class="ins-stat"><div class="v num">${v}</div><div class="l">${l}</div></div>`;
-  const badge={out:'#e5484d',soon:'#f5a623',low:'#f5a623',spike:'#d6409f',expire:'#3b82f6'};
-  const alertsHTML = data.alerts.length
-    ? data.alerts.map(a=>`<div class="ins-alert"><span class="d" style="background:${badge[a.level]||'#888'}"></span><span>${esc(a.msg)}</span></div>`).join('')
-    : `<div class="ins-ok">✓ All good — no alerts right now.</div>`;
-  openModal(`
-    <h3>Insights</h3>
-    <p class="desc">This month's money and electricity, plus anything that needs your attention. Predictions learn from each room's real usage.</p>
-    <div class="ins-grid">
-      ${stat(idr(s.revenue_month), 'Collected this month')}
-      ${stat(s.rooms_occupied+'/'+s.rooms_total, 'Rooms occupied ('+occ+'%)')}
-      ${stat(kwh(s.kwh_delivered_month)+' kWh', 'Electricity sold')}
-      ${stat(kwh(s.kwh_used_month)+' kWh', 'Electricity used')}
-    </div>
-    <div class="ins-head">Alerts</div>
-    <div class="ins-alerts">${alertsHTML}</div>
-    <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
-}
-
-/* ---------------- Payment (QRIS) ---------------- */
-let pendingQris=null;
-async function openPaymentSetup(){
-  pendingQris=null;
-  let p={qris:null,payment_note:''};
-  try{ p=await api('GET','/api/owner/payment'); }catch{}
-  openModal(`
-    <h3>Payment setup</h3>
-    <p class="desc">Upload your QRIS so tenants can scan and pay you directly. The money goes to your account — it never passes through anyone else.</p>
-    <label>Your QRIS image</label>
-    <div style="margin:6px 0">
-      <img id="p_preview" src="${p.qris||''}" style="${p.qris?'':'display:none;'}max-width:180px;border-radius:12px;border:1px solid var(--line)" />
-    </div>
-    <input type="file" accept="image/*" id="p_file" onchange="loadQrisFile(event)" style="font-size:13px" />
-    <label style="margin-top:14px">Note to tenants (optional)</label>
-    <input id="p_note" placeholder="e.g. Setelah bayar, kirim bukti ke WA 08xx" value="${esc(p.payment_note||'')}" />
-    <div class="row">
-      <button class="btn ghost" onclick="closeModal()">Cancel</button>
-      <button class="btn primary" onclick="savePayment()">Save</button>
-    </div>`);
-}
-function loadQrisFile(e){
-  const f=e.target.files[0]; if(!f) return;
-  if(f.size>2*1024*1024){ toast('Image too big (max 2MB)'); return; }
-  const r=new FileReader();
-  r.onload=()=>{ pendingQris=r.result; const img=document.getElementById('p_preview'); img.src=r.result; img.style.display='block'; };
-  r.readAsDataURL(f);
-}
-async function savePayment(){
-  const payload={ payment_note: document.getElementById('p_note').value };
-  if(pendingQris) payload.qris=pendingQris;
-  try{ await api('POST','/api/owner/payment',payload); closeModal(); toast('Payment info saved'); }
-  catch(e){ toast(e.message); }
-}
-
-function copyText(t){ navigator.clipboard?.writeText(t).then(()=>toast('Copied')).catch(()=>toast('Copy failed')); }
-
-/* ---------------- Tuya connection ---------------- */
-async function openTuyaSetup(){
-  let st={configured:false,region:'us',access_id_hint:''};
-  try{ st=await api('GET','/api/owner/tuya'); }catch{}
-  openModal(`
-    <h3>Connect your Tuya device</h3>
-    <p class="desc">Paste the two keys from your Tuya IoT project, save, then test a device. The app detects the rest for you.</p>
-    <div style="font-size:12.5px;margin-bottom:6px;color:${st.configured?'var(--ok)':'var(--ink-soft)'}">
-      ${st.configured?('✓ Keys saved ('+esc(st.access_id_hint)+')'):'No keys saved yet'}
-    </div>
-    <label>Access ID / Client ID</label>
-    <input id="t_id" placeholder="${st.access_id_hint?esc(st.access_id_hint):'from your Tuya Cloud project'}" />
-    <label>Access Secret / Client Secret</label>
-    <input id="t_secret" type="password" placeholder="${st.configured?'leave blank to keep current':''}" />
-    <label>Data center</label>
-    <select id="t_region">
-      <option value="us">Western America (us)</option>
-      <option value="cn">China (cn)</option>
-      <option value="eu">Europe (eu)</option>
-      <option value="in">India (in)</option>
-    </select>
-    <button class="btn primary" style="width:100%;justify-content:center;margin-top:16px" onclick="saveTuyaKeys()">Save keys</button>
-    <details class="adv" open style="margin-top:18px">
-      <summary>Test a device</summary>
-      <label>Tuya device ID</label>
-      <input id="t_dev" placeholder="from the Smart Life app" />
-      <button class="btn" style="width:100%;justify-content:center;margin-top:12px" onclick="testTuyaDevice()">Test device</button>
-      <div id="t_result"></div>
-    </details>
-    <button class="btn ghost" style="width:100%;justify-content:center;margin-top:12px" onclick="closeModal()">Close</button>`);
-  const sel=document.getElementById('t_region'); if(sel) sel.value=st.region||'us';
-}
-async function saveTuyaKeys(){
-  const access_id=document.getElementById('t_id').value.trim();
-  const access_secret=document.getElementById('t_secret').value;
-  const region=document.getElementById('t_region').value;
-  if(!access_id && !access_secret){ toast('Paste your keys first'); return; }
-  try{ await api('POST','/api/owner/tuya',{access_id,access_secret,region}); toast('Keys saved'); }
-  catch(e){ toast(e.message); }
-}
-async function testTuyaDevice(){
-  const device_id=document.getElementById('t_dev').value.trim();
-  const box=document.getElementById('t_result');
-  if(!device_id){ toast('Enter a device ID'); return; }
-  box.innerHTML='<div class="hint" style="margin-top:12px">Testing…</div>';
-  try{
-    const r=await api('POST','/api/owner/tuya/test',{device_id});
-    const d=r.detected;
-    const dps=(r.datapoints||[]).map(x=>`<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;border-bottom:1px solid var(--line)"><span style="color:var(--ink-soft)">${esc(x.code)}</span><span class="num">${typeof x.value==='boolean'?(x.value?'on':'off'):esc(x.value)}</span></div>`).join('');
-    const roomOpts=ROOMS.map(rm=>`<option value="${rm.id}">${esc(rm.name)}</option>`).join('');
-    box.innerHTML=`
-      <div class="preview" style="margin-top:14px;background:#ecfdf5;border-color:#a7f3d0;color:#047857">
-        ✓ Connected${r.device?(' · '+esc(r.device.name)+(r.device.online?' (online)':' (offline)')):''}<br>
-        Power switch: <b>${esc(d.switch_code)}</b> · Energy: <b>${esc(d.energy_code)}</b>
-      </div>
-      <details class="adv" style="margin-top:10px"><summary>See all readings (${(r.datapoints||[]).length})</summary>${dps}</details>
-      <label style="margin-top:14px">Attach this device to:</label>
-      <select id="t_room">${roomOpts||'<option value="">No rooms yet — add one first</option>'}</select>
-      <button class="btn primary" style="width:100%;justify-content:center;margin-top:12px"
-        onclick='attachDevice("${esc(device_id)}", ${JSON.stringify(d)})'>Attach to room</button>`;
-  }catch(e){
-    box.innerHTML=`<div class="preview" style="margin-top:14px;background:#fef2f2;border-color:#fecaca;color:#b91c1c">✕ ${esc(e.message)}</div>`;
+// Edit a room's settings.
+app.patch("/api/owner/rooms/:id", requireOwner, (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  const fields = ["name", "tuya_device_id", "switch_code", "energy_code", "energy_divisor", "price_per_kwh"];
+  for (const f of fields) {
+    if (req.body[f] !== undefined) {
+      db.prepare(`UPDATE rooms SET ${f} = ? WHERE id = ?`).run(req.body[f], room.id);
+    }
   }
-}
-async function attachDevice(deviceId, d){
-  const sel=document.getElementById('t_room');
-  const roomId=sel&&sel.value;
-  if(!roomId){ toast('Add a room first'); return; }
-  try{
-    await api('PATCH','/api/owner/rooms/'+roomId,{
-      tuya_device_id:deviceId, switch_code:d.switch_code, energy_code:d.energy_code, energy_divisor:d.energy_divisor
+  // If the Tuya device changed, forget the old meter reading so the new device
+  // re-baselines cleanly (otherwise the next poll sees a huge fake "jump").
+  if (req.body.tuya_device_id !== undefined && req.body.tuya_device_id !== room.tuya_device_id) {
+    db.prepare("UPDATE rooms SET last_reading = NULL WHERE id = ?").run(room.id);
+  }
+  res.json({ ok: true });
+});
+
+app.delete("/api/owner/rooms/:id", requireOwner, (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  db.prepare("DELETE FROM tenants WHERE room_id = ?").run(room.id);
+  db.prepare("DELETE FROM rooms WHERE id = ?").run(room.id);
+  res.json({ ok: true });
+});
+
+// Top up by money: owner records that the tenant paid X rupiah; we convert to kWh.
+app.post("/api/owner/rooms/:id/topup", requireOwner, (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  const idr = Number(req.body?.idr_amount);
+  if (!idr || idr <= 0) return res.status(400).json({ error: "idr_amount required" });
+
+  const kwh = idr / room.price_per_kwh;
+  const tenant = db
+    .prepare("SELECT id FROM tenants WHERE room_id = ? AND status = 'active'")
+    .get(room.id);
+
+  // relative add so a meter tick happening right now can't erase this
+  db.prepare("UPDATE rooms SET balance_kwh = balance_kwh + ? WHERE id = ?").run(kwh, room.id);
+  const fresh = db.prepare("SELECT balance_kwh FROM rooms WHERE id = ?").get(room.id);
+  const low = Number(process.env.LOW_BALANCE_KWH || 5);
+  db.prepare("UPDATE rooms SET status = ? WHERE id = ?")
+    .run(fresh.balance_kwh <= low ? "low" : "ok", room.id);
+
+  db.prepare(
+    "INSERT INTO transactions (room_id, tenant_id, type, idr_amount, kwh_amount, note, created_at) VALUES (?,?,?,?,?,?,?)"
+  ).run(room.id, tenant?.id || null, "topup", idr, kwh, `Rp${idr} @ Rp${room.price_per_kwh}/kWh`, now());
+
+  res.json({ ok: true, added_kwh: Number(kwh.toFixed(3)), balance_kwh: Number(fresh.balance_kwh.toFixed(3)) });
+});
+
+// Add electricity directly by kWh (no money), e.g. a gift or correction.
+app.post("/api/owner/rooms/:id/add-electricity", requireOwner, (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  const kwh = Number(req.body?.kwh);
+  if (!kwh) return res.status(400).json({ error: "kwh required" });
+  db.prepare("UPDATE rooms SET balance_kwh = balance_kwh + ? WHERE id = ?").run(kwh, room.id);
+  const fresh = db.prepare("SELECT balance_kwh FROM rooms WHERE id = ?").get(room.id);
+  const low = Number(process.env.LOW_BALANCE_KWH || 5);
+  db.prepare("UPDATE rooms SET status = ? WHERE id = ?")
+    .run(fresh.balance_kwh <= 0 ? "out" : fresh.balance_kwh <= low ? "low" : "ok", room.id);
+  db.prepare(
+    "INSERT INTO transactions (room_id, type, kwh_amount, note, created_at) VALUES (?,?,?,?,?)"
+  ).run(room.id, "add", kwh, req.body?.note || "Manual add", now());
+  res.json({ ok: true, balance_kwh: Number(fresh.balance_kwh.toFixed(3)) });
+});
+
+// Manual override: force the relay on/off (e.g. maintenance).
+app.post("/api/owner/rooms/:id/switch", requireOwner, async (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  const on = !!req.body?.on;
+  db.prepare("UPDATE rooms SET is_on = ? WHERE id = ?").run(on ? 1 : 0, room.id);
+  const creds = credsForOwner(req.subjectId);
+  if (isTuyaConfigured(creds) && room.tuya_device_id) {
+    try {
+      await sendCommand(creds, room.tuya_device_id, room.switch_code, on);
+    } catch (e) {
+      return res.status(502).json({ error: "Tuya command failed: " + e.message });
+    }
+  }
+  res.json({ ok: true, is_on: on });
+});
+
+// Check-out: tenant moves out. Cuts power, wipes the balance (leftover counts as
+// host revenue), forgets the meter baseline, and frees the room for the next tenant.
+app.post("/api/owner/rooms/:id/checkout", requireOwner, async (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+
+  const tenant = db
+    .prepare("SELECT * FROM tenants WHERE room_id = ? AND status = 'active'")
+    .get(room.id);
+  const leftover = Math.max(0, room.balance_kwh);
+
+  if (leftover > 0) {
+    db.prepare(
+      "INSERT INTO transactions (room_id, tenant_id, type, idr_amount, kwh_amount, note, created_at) VALUES (?,?,?,?,?,?,?)"
+    ).run(room.id, tenant?.id || null, "burnt", leftover * room.price_per_kwh, leftover,
+          "Leftover kWh at check-out", now());
+  }
+
+  // wipe and re-baseline for the next tenant
+  db.prepare(
+    "UPDATE rooms SET balance_kwh = 0, is_on = 0, status = 'out', last_reading = NULL WHERE id = ?"
+  ).run(room.id);
+  if (tenant) db.prepare("UPDATE tenants SET status = 'expired' WHERE id = ?").run(tenant.id);
+
+  // physically cut the power (best effort — never blocks the check-out)
+  const creds = credsForOwner(req.subjectId);
+  if (isTuyaConfigured(creds) && room.tuya_device_id) {
+    try { await sendCommand(creds, room.tuya_device_id, room.switch_code, false); }
+    catch (e) { console.error("[checkout] switch off failed:", e.message); }
+  }
+  res.json({ ok: true, burnt_kwh: Number(leftover.toFixed(3)) });
+});
+
+/* ======================================================================
+   TUYA CONNECTION (owner sets this up once from the app)
+   ====================================================================== */
+
+app.get("/api/owner/tuya", requireOwner, (req, res) => {
+  const o = db.prepare("SELECT tuya_access_id, tuya_region FROM owners WHERE id = ?").get(req.subjectId);
+  const id = o?.tuya_access_id || "";
+  res.json({
+    configured: !!(o && o.tuya_access_id),
+    region: o?.tuya_region || "us",
+    access_id_hint: id ? id.slice(0, 6) + "…" : "",
+  });
+});
+
+app.post("/api/owner/tuya", requireOwner, (req, res) => {
+  const { access_id, access_secret, region } = req.body || {};
+  if (access_id) db.prepare("UPDATE owners SET tuya_access_id = ? WHERE id = ?").run(access_id.trim(), req.subjectId);
+  if (access_secret) db.prepare("UPDATE owners SET tuya_access_secret = ? WHERE id = ?").run(access_secret.trim(), req.subjectId);
+  if (region) db.prepare("UPDATE owners SET tuya_region = ? WHERE id = ?").run(region.trim().toLowerCase(), req.subjectId);
+  const creds = credsForOwner(req.subjectId);
+  res.json({ ok: true, configured: isTuyaConfigured(creds) });
+});
+
+// Test a device: validates the keys AND auto-detects which datapoints to use.
+app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
+  const device_id = (req.body?.device_id || "").trim();
+  if (!device_id) return res.status(400).json({ ok: false, error: "Enter a device ID" });
+  const creds = credsForOwner(req.subjectId);
+  if (!isTuyaConfigured(creds))
+    return res.status(400).json({ ok: false, error: "Save your Tuya keys first" });
+
+  try {
+    let info = null;
+    try { info = await getDeviceInfo(creds, device_id); } catch { /* some plans block this; ignore */ }
+    const status = await getDeviceStatus(creds, device_id);
+
+    const has = (re) => status.find((d) => re.test(d.code));
+    const boolDp = status.find(
+      (d) => typeof d.value === "boolean" && /^switch(_1)?$/.test(d.code)
+    ) || status.find((d) => typeof d.value === "boolean" && /switch/i.test(d.code));
+    const energyDp =
+      has(/forward_energy_total|total_forward_energy|energy_forward|total_energy|energy_total/i) ||
+      has(/add_ele|cur_kwh|total_kwh|forward_energy/i) ||
+      has(/energy|_ele$|electric/i);
+
+    res.json({
+      ok: true,
+      device: info ? { name: info.name, online: info.online } : null,
+      datapoints: status,
+      detected: {
+        switch_code: boolDp?.code || "switch",
+        energy_code: energyDp?.code || "forward_energy_total",
+        energy_divisor: 100,
+        has_power: !!has(/cur_power/),
+        has_current: !!has(/cur_current/),
+        has_voltage: !!has(/cur_voltage/),
+      },
     });
-    toast('Device linked to room'); closeModal(); loadRooms();
-  }catch(e){ toast(e.message); }
-}
-
-/* ---------------- boot ---------------- */
-(async function(){
-  if(TOKEN){
-    try{ const {rooms}=await api('GET','/api/owner/rooms'); ROOMS=rooms;
-      $('#loginView').style.display='none'; $('#appView').style.display='block'; render();
-    }catch{ logout(); }
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
   }
-  // submit on Enter in login
-  ['u','p'].forEach(id=>$('#'+id).addEventListener('keydown',e=>{if(e.key==='Enter')doAuth();}));
-})();
-</script>
-<script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}</script>
-</body>
-</html>
+});
+
+/* ---------- per-owner payment (QRIS) ---------- */
+app.get("/api/owner/payment", requireOwner, (req, res) => {
+  const o = db.prepare("SELECT qris_image, payment_note FROM owners WHERE id = ?").get(req.subjectId);
+  res.json({ qris: o?.qris_image || null, payment_note: o?.payment_note || "" });
+});
+app.post("/api/owner/payment", requireOwner, (req, res) => {
+  const { qris, payment_note } = req.body || {};
+  if (qris !== undefined) db.prepare("UPDATE owners SET qris_image = ? WHERE id = ?").run(qris || null, req.subjectId);
+  if (payment_note !== undefined) db.prepare("UPDATE owners SET payment_note = ? WHERE id = ?").run(payment_note || "", req.subjectId);
+  res.json({ ok: true });
+});
+
+// ---- tenants ----
+app.post("/api/owner/tenants", requireOwner, (req, res) => {
+  const { room_id, name, months = 1 } = req.body || {};
+  if (!room_id || !name) return res.status(400).json({ error: "room_id and name required" });
+  const room = ownerRoom(room_id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+
+  // generate a unique-ish username and an access code
+  const username = (name.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8) || "tenant") + Math.floor(Math.random() * 900 + 100);
+  const code = makeAccessCode();
+  const start = new Date();
+  const end = new Date();
+  end.setMonth(end.getMonth() + Number(months));
+
+  db.prepare(
+    `INSERT INTO tenants (room_id, name, username, access_hash, rental_start, rental_end, created_at)
+     VALUES (?,?,?,?,?,?,?)`
+  ).run(room_id, name, username, hash(code), start.toISOString(), end.toISOString(), now());
+
+  // hand back the login ONCE so the owner can pass it to the tenant
+  res.json({ ok: true, username, code, rental_end: end.toISOString() });
+});
+
+// Duration control: extend the active tenant by N months.
+app.post("/api/owner/tenants/:id/extend", requireOwner, (req, res) => {
+  const tenant = db
+    .prepare("SELECT t.* FROM tenants t JOIN rooms r ON t.room_id = r.id WHERE t.id = ? AND r.owner_id = ?")
+    .get(req.params.id, req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Tenant not found" });
+  const months = Number(req.body?.months || 1);
+  // extend from whichever is later: today or current end date
+  const base = new Date(Math.max(Date.now(), new Date(tenant.rental_end).getTime()));
+  base.setMonth(base.getMonth() + months);
+  db.prepare("UPDATE tenants SET rental_end = ?, status = 'active' WHERE id = ?").run(
+    base.toISOString(),
+    tenant.id
+  );
+  res.json({ ok: true, rental_end: base.toISOString() });
+});
+
+app.delete("/api/owner/tenants/:id", requireOwner, (req, res) => {
+  const tenant = db
+    .prepare("SELECT t.id FROM tenants t JOIN rooms r ON t.room_id = r.id WHERE t.id = ? AND r.owner_id = ?")
+    .get(req.params.id, req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Tenant not found" });
+  db.prepare("DELETE FROM tenants WHERE id = ?").run(tenant.id);
+  res.json({ ok: true });
+});
+
+/* ======================================================================
+   TENANT ROUTES (the customer app)
+   ====================================================================== */
+
+app.get("/api/tenant/me", requireTenant, (req, res) => {
+  const tenant = db.prepare("SELECT * FROM tenants WHERE id = ?").get(req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Not found" });
+  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(tenant.room_id);
+  const recent = db
+    .prepare("SELECT kwh_used, created_at FROM consumption_log WHERE room_id = ? ORDER BY id DESC LIMIT 20")
+    .all(tenant.room_id);
+  res.json({
+    name: tenant.name,
+    room: room.name,
+    rental_end: tenant.rental_end,
+    balance_kwh: Number(room.balance_kwh.toFixed(2)),
+    status: room.status, // ok | low | out
+    power_on: !!room.is_on,
+    price_per_kwh: room.price_per_kwh,
+    recent_usage: recent,
+  });
+});
+
+// What the tenant sees when they tap "Top Up": their owner's QRIS + instructions.
+app.get("/api/tenant/payment", requireTenant, (req, res) => {
+  const tenant = db.prepare("SELECT room_id FROM tenants WHERE id = ?").get(req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Not found" });
+  const room = db.prepare("SELECT owner_id, price_per_kwh FROM rooms WHERE id = ?").get(tenant.room_id);
+  const owner = room ? db.prepare("SELECT qris_image, payment_note, display_name, username FROM owners WHERE id = ?").get(room.owner_id) : null;
+  res.json({
+    qris: owner?.qris_image || null,
+    payment_note: owner?.payment_note || "",
+    owner_name: owner?.display_name || owner?.username || "",
+    price_per_kwh: room?.price_per_kwh || null,
+  });
+});
+
+/* ======================================================================
+   SUPER-ADMIN (master console) — you, above all owners
+   ====================================================================== */
+
+// one-time: create the master login if none exists
+app.post("/api/super/setup", (req, res) => {
+  const existing = db.prepare("SELECT COUNT(*) AS n FROM owners WHERE is_super = 1").get();
+  if (existing.n > 0) return res.status(403).json({ error: "Master account already exists" });
+  const { username, password } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: "username and password required" });
+  const taken = db.prepare("SELECT 1 FROM owners WHERE username = ?").get(username);
+  if (taken) return res.status(409).json({ error: "That username is already used — pick a different one for the master account" });
+  db.prepare("INSERT INTO owners (username, pass_hash, is_super, created_at) VALUES (?,?,1,?)")
+    .run(username, hash(password), now());
+  res.json({ ok: true });
+});
+
+app.post("/api/super/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const su = db.prepare("SELECT * FROM owners WHERE username = ? AND is_super = 1").get(username);
+  if (!su || !verify(password, su.pass_hash))
+    return res.status(401).json({ error: "Wrong username or password" });
+  res.json({ token: createSession("super", su.id), username });
+});
+
+// list every owner with a quick summary
+app.get("/api/super/owners", requireSuper, (_req, res) => {
+  const owners = db.prepare("SELECT id, username, display_name, created_at FROM owners WHERE COALESCE(is_super,0)=0 ORDER BY id").all();
+  const data = owners.map((o) => {
+    const rooms = db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ?").get(o.id).n;
+    const tenants = db.prepare("SELECT COUNT(*) AS n FROM tenants t JOIN rooms r ON t.room_id=r.id WHERE r.owner_id = ? AND t.status='active'").get(o.id).n;
+    const tuya = !!db.prepare("SELECT tuya_access_id FROM owners WHERE id = ?").get(o.id)?.tuya_access_id;
+    return { id: o.id, username: o.username, display_name: o.display_name, rooms, tenants, tuya };
+  });
+  res.json({ owners: data });
+});
+
+// rooms for one owner (master console expands these)
+app.get("/api/super/owners/:id/rooms", requireSuper, (req, res) => {
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id = ? ORDER BY id").all(req.params.id);
+  const data = rooms.map((r) => {
+    const tenant = db.prepare("SELECT name FROM tenants WHERE room_id = ? AND status='active'").get(r.id);
+    return {
+      id: r.id, name: r.name,
+      balance_kwh: Number((r.balance_kwh || 0).toFixed(2)),
+      status: r.status, is_on: !!r.is_on,
+      tenant: tenant ? tenant.name : null,
+    };
+  });
+  res.json({ rooms: data });
+});
+
+// create a new owner account
+app.post("/api/super/owners", requireSuper, (req, res) => {
+  const { username, password, display_name } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: "username and password required" });
+  const taken = db.prepare("SELECT 1 FROM owners WHERE username = ?").get(username);
+  if (taken) return res.status(409).json({ error: "That username is taken" });
+  const info = db.prepare("INSERT INTO owners (username, pass_hash, display_name, is_super, created_at) VALUES (?,?,?,0,?)")
+    .run(username, hash(password), display_name || username, now());
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+// delete an owner and everything under them
+app.delete("/api/super/owners/:id", requireSuper, (req, res) => {
+  const id = req.params.id;
+  const rooms = db.prepare("SELECT id FROM rooms WHERE owner_id = ?").all(id);
+  for (const r of rooms) db.prepare("DELETE FROM tenants WHERE room_id = ?").run(r.id);
+  db.prepare("DELETE FROM rooms WHERE owner_id = ?").run(id);
+  db.prepare("DELETE FROM owners WHERE id = ? AND COALESCE(is_super,0)=0").run(id);
+  res.json({ ok: true });
+});
+
+// "open" an owner: mint an owner session so you can run their console directly
+app.post("/api/super/owners/:id/open", requireSuper, (req, res) => {
+  const owner = db.prepare("SELECT id, username FROM owners WHERE id = ? AND COALESCE(is_super,0)=0").get(req.params.id);
+  if (!owner) return res.status(404).json({ error: "Owner not found" });
+  res.json({ token: createSession("owner", owner.id), username: owner.username });
+});
+
+// Surface real errors to the app instead of a generic 500, so problems are legible.
+app.use((err, _req, res, _next) => {
+  console.error("[error]", err.message);
+  if (res.headersSent) return;
+  res.status(err.type === "entity.too.large" ? 413 : 500).json({ error: err.message });
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`[server] GoElektrik Power API on port ${PORT}`);
+  startMeter();
+});
