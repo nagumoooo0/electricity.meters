@@ -90,6 +90,35 @@ addColumn("rooms", "live_current REAL");   // current Amps  (raw from device)
 addColumn("rooms", "live_voltage REAL");   // current Volts (raw from device)
 addColumn("rooms", "live_at TEXT");        // when the live reading was taken
 
+// --- multi-owner platform ---
+addColumn("rooms", "owner_id INTEGER");          // which owner this room belongs to
+addColumn("owners", "is_super INTEGER DEFAULT 0"); // 1 = super-admin (master console)
+addColumn("owners", "display_name TEXT");        // friendly name in the master console
+addColumn("owners", "tuya_access_id TEXT");      // each owner has their own Tuya keys
+addColumn("owners", "tuya_access_secret TEXT");
+addColumn("owners", "tuya_region TEXT");
+addColumn("owners", "qris_image TEXT");          // base64 PNG of the owner's QRIS
+addColumn("owners", "payment_note TEXT");        // owner's top-up instructions to tenants
+
+// Backfill: hand any unassigned rooms to the first real owner, and move the old
+// global Tuya keys onto that owner so the existing device keeps working.
+(function migrateToMultiOwner() {
+  const firstOwner = db
+    .prepare("SELECT id, tuya_access_id FROM owners WHERE COALESCE(is_super,0)=0 ORDER BY id LIMIT 1")
+    .get();
+  if (!firstOwner) return;
+  db.prepare("UPDATE rooms SET owner_id = ? WHERE owner_id IS NULL").run(firstOwner.id);
+  if (!firstOwner.tuya_access_id) {
+    const gid = db.prepare("SELECT value FROM settings WHERE key='tuya_access_id'").get()?.value;
+    const gsec = db.prepare("SELECT value FROM settings WHERE key='tuya_access_secret'").get()?.value;
+    const greg = db.prepare("SELECT value FROM settings WHERE key='tuya_region'").get()?.value;
+    if (gid && gsec) {
+      db.prepare("UPDATE owners SET tuya_access_id=?, tuya_access_secret=?, tuya_region=? WHERE id=?")
+        .run(gid, gsec, greg || "us", firstOwner.id);
+    }
+  }
+})();
+
 export default db;
 export const now = () => new Date().toISOString();
 
