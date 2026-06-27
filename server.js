@@ -13,7 +13,7 @@ import {
   requireRole,
   makeAccessCode,
 } from "./auth.js";
-import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured } from "./tuya.js";
+import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsForOwner } from "./tuya.js";
 import { startMeter } from "./meter.js";
 
 const app = express();
@@ -24,10 +24,18 @@ app.get("/", (_req, res) => res.sendFile("index.html", { root: "." }));
 
 const requireOwner = requireRole("owner");
 const requireTenant = requireRole("tenant");
+const requireSuper = requireRole("super");
+
+// fetch a room ONLY if it belongs to this owner (data isolation)
+const ownerRoom = (roomId, ownerId) =>
+  db.prepare("SELECT * FROM rooms WHERE id = ? AND owner_id = ?").get(roomId, ownerId);
+
+// master console (super-admin) page
+app.get("/master", (_req, res) => res.sendFile("master.html", { root: "." }));
 
 // ---------- health ----------
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, tuyaConfigured: isTuyaConfigured(), time: now() });
+  res.json({ ok: true, time: now() });
 });
 
 // tenant app gets a clean URL: <your-url>/tenant
@@ -81,7 +89,9 @@ app.post("/api/owner/setup", (req, res) => {
 // ---------- owner login ----------
 app.post("/api/owner/login", (req, res) => {
   const { username, password } = req.body || {};
-  const owner = db.prepare("SELECT * FROM owners WHERE username = ?").get(username);
+  const owner = db
+    .prepare("SELECT * FROM owners WHERE username = ? AND COALESCE(is_super,0) = 0")
+    .get(username);
   if (!owner || !verify(password, owner.pass_hash))
     return res.status(401).json({ error: "Wrong username or password" });
   res.json({ token: createSession("owner", owner.id), username });
@@ -103,8 +113,8 @@ app.post("/api/tenant/login", (req, res) => {
    ====================================================================== */
 
 // Dashboard: every room with its balance, status, and current tenant.
-app.get("/api/owner/rooms", requireOwner, (_req, res) => {
-  const rooms = db.prepare("SELECT * FROM rooms ORDER BY id").all();
+app.get("/api/owner/rooms", requireOwner, (req, res) => {
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id = ? ORDER BY id").all(req.subjectId);
   const data = rooms.map((r) => {
     const tenant = db
       .prepare("SELECT id, name, username, rental_start, rental_end, status FROM tenants WHERE room_id = ? AND status = 'active'")
@@ -142,16 +152,16 @@ app.post("/api/owner/rooms", requireOwner, (req, res) => {
   if (!name) return res.status(400).json({ error: "name required" });
   const info = db
     .prepare(
-      `INSERT INTO rooms (name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, created_at)
-       VALUES (?,?,?,?,?,?,?)`
+      `INSERT INTO rooms (name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, owner_id, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`
     )
-    .run(name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, now());
+    .run(name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, req.subjectId, now());
   res.json({ ok: true, id: info.lastInsertRowid });
 });
 
 // Edit a room's settings.
 app.patch("/api/owner/rooms/:id", requireOwner, (req, res) => {
-  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(req.params.id);
+  const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
   const fields = ["name", "tuya_device_id", "switch_code", "energy_code", "energy_divisor", "price_per_kwh"];
   for (const f of fields) {
@@ -168,14 +178,16 @@ app.patch("/api/owner/rooms/:id", requireOwner, (req, res) => {
 });
 
 app.delete("/api/owner/rooms/:id", requireOwner, (req, res) => {
-  db.prepare("DELETE FROM tenants WHERE room_id = ?").run(req.params.id);
-  db.prepare("DELETE FROM rooms WHERE id = ?").run(req.params.id);
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  db.prepare("DELETE FROM tenants WHERE room_id = ?").run(room.id);
+  db.prepare("DELETE FROM rooms WHERE id = ?").run(room.id);
   res.json({ ok: true });
 });
 
 // Top up by money: owner records that the tenant paid X rupiah; we convert to kWh.
 app.post("/api/owner/rooms/:id/topup", requireOwner, (req, res) => {
-  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(req.params.id);
+  const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
   const idr = Number(req.body?.idr_amount);
   if (!idr || idr <= 0) return res.status(400).json({ error: "idr_amount required" });
@@ -201,7 +213,7 @@ app.post("/api/owner/rooms/:id/topup", requireOwner, (req, res) => {
 
 // Add electricity directly by kWh (no money), e.g. a gift or correction.
 app.post("/api/owner/rooms/:id/add-electricity", requireOwner, (req, res) => {
-  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(req.params.id);
+  const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
   const kwh = Number(req.body?.kwh);
   if (!kwh) return res.status(400).json({ error: "kwh required" });
@@ -218,13 +230,14 @@ app.post("/api/owner/rooms/:id/add-electricity", requireOwner, (req, res) => {
 
 // Manual override: force the relay on/off (e.g. maintenance).
 app.post("/api/owner/rooms/:id/switch", requireOwner, async (req, res) => {
-  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(req.params.id);
+  const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
   const on = !!req.body?.on;
   db.prepare("UPDATE rooms SET is_on = ? WHERE id = ?").run(on ? 1 : 0, room.id);
-  if (isTuyaConfigured() && room.tuya_device_id) {
+  const creds = credsForOwner(req.subjectId);
+  if (isTuyaConfigured(creds) && room.tuya_device_id) {
     try {
-      await sendCommand(room.tuya_device_id, room.switch_code, on);
+      await sendCommand(creds, room.tuya_device_id, room.switch_code, on);
     } catch (e) {
       return res.status(502).json({ error: "Tuya command failed: " + e.message });
     }
@@ -235,7 +248,7 @@ app.post("/api/owner/rooms/:id/switch", requireOwner, async (req, res) => {
 // Check-out: tenant moves out. Cuts power, wipes the balance (leftover counts as
 // host revenue), forgets the meter baseline, and frees the room for the next tenant.
 app.post("/api/owner/rooms/:id/checkout", requireOwner, async (req, res) => {
-  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(req.params.id);
+  const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
 
   const tenant = db
@@ -257,8 +270,9 @@ app.post("/api/owner/rooms/:id/checkout", requireOwner, async (req, res) => {
   if (tenant) db.prepare("UPDATE tenants SET status = 'expired' WHERE id = ?").run(tenant.id);
 
   // physically cut the power (best effort — never blocks the check-out)
-  if (isTuyaConfigured() && room.tuya_device_id) {
-    try { await sendCommand(room.tuya_device_id, room.switch_code, false); }
+  const creds = credsForOwner(req.subjectId);
+  if (isTuyaConfigured(creds) && room.tuya_device_id) {
+    try { await sendCommand(creds, room.tuya_device_id, room.switch_code, false); }
     catch (e) { console.error("[checkout] switch off failed:", e.message); }
   }
   res.json({ ok: true, burnt_kwh: Number(leftover.toFixed(3)) });
@@ -268,35 +282,37 @@ app.post("/api/owner/rooms/:id/checkout", requireOwner, async (req, res) => {
    TUYA CONNECTION (owner sets this up once from the app)
    ====================================================================== */
 
-app.get("/api/owner/tuya", requireOwner, (_req, res) => {
-  const id = getSetting("tuya_access_id") || process.env.TUYA_ACCESS_ID || "";
+app.get("/api/owner/tuya", requireOwner, (req, res) => {
+  const o = db.prepare("SELECT tuya_access_id, tuya_region FROM owners WHERE id = ?").get(req.subjectId);
+  const id = o?.tuya_access_id || "";
   res.json({
-    configured: isTuyaConfigured(),
-    region: getSetting("tuya_region") || process.env.TUYA_REGION || "us",
+    configured: !!(o && o.tuya_access_id),
+    region: o?.tuya_region || "us",
     access_id_hint: id ? id.slice(0, 6) + "…" : "",
   });
 });
 
 app.post("/api/owner/tuya", requireOwner, (req, res) => {
   const { access_id, access_secret, region } = req.body || {};
-  if (access_id) setSetting("tuya_access_id", access_id.trim());
-  // keep existing secret if the field was left blank (so they can edit region only)
-  if (access_secret) setSetting("tuya_access_secret", access_secret.trim());
-  if (region) setSetting("tuya_region", region.trim().toLowerCase());
-  res.json({ ok: true, configured: isTuyaConfigured() });
+  if (access_id) db.prepare("UPDATE owners SET tuya_access_id = ? WHERE id = ?").run(access_id.trim(), req.subjectId);
+  if (access_secret) db.prepare("UPDATE owners SET tuya_access_secret = ? WHERE id = ?").run(access_secret.trim(), req.subjectId);
+  if (region) db.prepare("UPDATE owners SET tuya_region = ? WHERE id = ?").run(region.trim().toLowerCase(), req.subjectId);
+  const creds = credsForOwner(req.subjectId);
+  res.json({ ok: true, configured: isTuyaConfigured(creds) });
 });
 
 // Test a device: validates the keys AND auto-detects which datapoints to use.
 app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
   const device_id = (req.body?.device_id || "").trim();
   if (!device_id) return res.status(400).json({ ok: false, error: "Enter a device ID" });
-  if (!isTuyaConfigured())
+  const creds = credsForOwner(req.subjectId);
+  if (!isTuyaConfigured(creds))
     return res.status(400).json({ ok: false, error: "Save your Tuya keys first" });
 
   try {
     let info = null;
-    try { info = await getDeviceInfo(device_id); } catch { /* some plans block this; ignore */ }
-    const status = await getDeviceStatus(device_id);
+    try { info = await getDeviceInfo(creds, device_id); } catch { /* some plans block this; ignore */ }
+    const status = await getDeviceStatus(creds, device_id);
 
     const has = (re) => status.find((d) => re.test(d.code));
     const boolDp = status.find(
@@ -325,11 +341,23 @@ app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
   }
 });
 
+/* ---------- per-owner payment (QRIS) ---------- */
+app.get("/api/owner/payment", requireOwner, (req, res) => {
+  const o = db.prepare("SELECT qris_image, payment_note FROM owners WHERE id = ?").get(req.subjectId);
+  res.json({ qris: o?.qris_image || null, payment_note: o?.payment_note || "" });
+});
+app.post("/api/owner/payment", requireOwner, (req, res) => {
+  const { qris, payment_note } = req.body || {};
+  if (qris !== undefined) db.prepare("UPDATE owners SET qris_image = ? WHERE id = ?").run(qris || null, req.subjectId);
+  if (payment_note !== undefined) db.prepare("UPDATE owners SET payment_note = ? WHERE id = ?").run(payment_note || "", req.subjectId);
+  res.json({ ok: true });
+});
+
 // ---- tenants ----
 app.post("/api/owner/tenants", requireOwner, (req, res) => {
   const { room_id, name, months = 1 } = req.body || {};
   if (!room_id || !name) return res.status(400).json({ error: "room_id and name required" });
-  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(room_id);
+  const room = ownerRoom(room_id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
 
   // generate a unique-ish username and an access code
@@ -350,7 +378,9 @@ app.post("/api/owner/tenants", requireOwner, (req, res) => {
 
 // Duration control: extend the active tenant by N months.
 app.post("/api/owner/tenants/:id/extend", requireOwner, (req, res) => {
-  const tenant = db.prepare("SELECT * FROM tenants WHERE id = ?").get(req.params.id);
+  const tenant = db
+    .prepare("SELECT t.* FROM tenants t JOIN rooms r ON t.room_id = r.id WHERE t.id = ? AND r.owner_id = ?")
+    .get(req.params.id, req.subjectId);
   if (!tenant) return res.status(404).json({ error: "Tenant not found" });
   const months = Number(req.body?.months || 1);
   // extend from whichever is later: today or current end date
@@ -364,7 +394,11 @@ app.post("/api/owner/tenants/:id/extend", requireOwner, (req, res) => {
 });
 
 app.delete("/api/owner/tenants/:id", requireOwner, (req, res) => {
-  db.prepare("DELETE FROM tenants WHERE id = ?").run(req.params.id);
+  const tenant = db
+    .prepare("SELECT t.id FROM tenants t JOIN rooms r ON t.room_id = r.id WHERE t.id = ? AND r.owner_id = ?")
+    .get(req.params.id, req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Tenant not found" });
+  db.prepare("DELETE FROM tenants WHERE id = ?").run(tenant.id);
   res.json({ ok: true });
 });
 
@@ -389,6 +423,83 @@ app.get("/api/tenant/me", requireTenant, (req, res) => {
     price_per_kwh: room.price_per_kwh,
     recent_usage: recent,
   });
+});
+
+// What the tenant sees when they tap "Top Up": their owner's QRIS + instructions.
+app.get("/api/tenant/payment", requireTenant, (req, res) => {
+  const tenant = db.prepare("SELECT room_id FROM tenants WHERE id = ?").get(req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Not found" });
+  const room = db.prepare("SELECT owner_id, price_per_kwh FROM rooms WHERE id = ?").get(tenant.room_id);
+  const owner = room ? db.prepare("SELECT qris_image, payment_note, display_name, username FROM owners WHERE id = ?").get(room.owner_id) : null;
+  res.json({
+    qris: owner?.qris_image || null,
+    payment_note: owner?.payment_note || "",
+    owner_name: owner?.display_name || owner?.username || "",
+    price_per_kwh: room?.price_per_kwh || null,
+  });
+});
+
+/* ======================================================================
+   SUPER-ADMIN (master console) — you, above all owners
+   ====================================================================== */
+
+// one-time: create the master login if none exists
+app.post("/api/super/setup", (req, res) => {
+  const existing = db.prepare("SELECT COUNT(*) AS n FROM owners WHERE is_super = 1").get();
+  if (existing.n > 0) return res.status(403).json({ error: "Master account already exists" });
+  const { username, password } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: "username and password required" });
+  db.prepare("INSERT INTO owners (username, pass_hash, is_super, created_at) VALUES (?,?,1,?)")
+    .run(username, hash(password), now());
+  res.json({ ok: true });
+});
+
+app.post("/api/super/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const su = db.prepare("SELECT * FROM owners WHERE username = ? AND is_super = 1").get(username);
+  if (!su || !verify(password, su.pass_hash))
+    return res.status(401).json({ error: "Wrong username or password" });
+  res.json({ token: createSession("super", su.id), username });
+});
+
+// list every owner with a quick summary
+app.get("/api/super/owners", requireSuper, (_req, res) => {
+  const owners = db.prepare("SELECT id, username, display_name, created_at FROM owners WHERE COALESCE(is_super,0)=0 ORDER BY id").all();
+  const data = owners.map((o) => {
+    const rooms = db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ?").get(o.id).n;
+    const tenants = db.prepare("SELECT COUNT(*) AS n FROM tenants t JOIN rooms r ON t.room_id=r.id WHERE r.owner_id = ? AND t.status='active'").get(o.id).n;
+    const tuya = !!db.prepare("SELECT tuya_access_id FROM owners WHERE id = ?").get(o.id)?.tuya_access_id;
+    return { id: o.id, username: o.username, display_name: o.display_name, rooms, tenants, tuya };
+  });
+  res.json({ owners: data });
+});
+
+// create a new owner account
+app.post("/api/super/owners", requireSuper, (req, res) => {
+  const { username, password, display_name } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: "username and password required" });
+  const taken = db.prepare("SELECT 1 FROM owners WHERE username = ?").get(username);
+  if (taken) return res.status(409).json({ error: "That username is taken" });
+  const info = db.prepare("INSERT INTO owners (username, pass_hash, display_name, is_super, created_at) VALUES (?,?,?,0,?)")
+    .run(username, hash(password), display_name || username, now());
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+// delete an owner and everything under them
+app.delete("/api/super/owners/:id", requireSuper, (req, res) => {
+  const id = req.params.id;
+  const rooms = db.prepare("SELECT id FROM rooms WHERE owner_id = ?").all(id);
+  for (const r of rooms) db.prepare("DELETE FROM tenants WHERE room_id = ?").run(r.id);
+  db.prepare("DELETE FROM rooms WHERE owner_id = ?").run(id);
+  db.prepare("DELETE FROM owners WHERE id = ? AND COALESCE(is_super,0)=0").run(id);
+  res.json({ ok: true });
+});
+
+// "open" an owner: mint an owner session so you can run their console directly
+app.post("/api/super/owners/:id/open", requireSuper, (req, res) => {
+  const owner = db.prepare("SELECT id, username FROM owners WHERE id = ? AND COALESCE(is_super,0)=0").get(req.params.id);
+  if (!owner) return res.status(404).json({ error: "Owner not found" });
+  res.json({ token: createSession("owner", owner.id), username: owner.username });
 });
 
 const PORT = process.env.PORT || 3000;
