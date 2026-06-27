@@ -12,6 +12,9 @@
     --bg:#0b1220;--bg2:#131d33;--card:#16203a;--line:#26324f;--text:#eef2f8;--muted:#93a1bd;
     --energy:#f5a623;--ok:#34d399;--radius:16px;
   }
+  body.light{
+    --bg:#eef1f5;--bg2:#ffffff;--card:#ffffff;--line:#dde3ec;--text:#0e1726;--muted:#5b6b86;--ok:#0f9d6b;
+  }
   *{box-sizing:border-box}html,body{margin:0}
   body{font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;-webkit-font-smoothing:antialiased}
   .num{font-family:"Space Grotesk",Inter,sans-serif}
@@ -66,6 +69,11 @@
   .cred b{font-family:"Space Grotesk"}
   .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:#0e1726;color:#fff;padding:12px 18px;border-radius:12px;font-size:14px;opacity:0;transition:.25s;z-index:80}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .roomlist{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+  .rrow{display:flex;justify-content:space-between;align-items:center;font-size:13px;padding:6px 0}
+  .rrow .rb{color:var(--muted);font-family:"Space Grotesk"}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--muted);vertical-align:middle}
+  .dot.ok{background:var(--ok)} .dot.low{background:#f59e0b} .dot.out{background:#f87171}
 </style>
 </head>
 <body>
@@ -89,6 +97,7 @@
     <div class="brand">GoElektrik Power<small>Master Console</small></div>
     <div class="spacer"></div>
     <span style="font-size:13px;color:var(--muted)" id="who"></span>
+    <button class="link" id="themeBtn" onclick="toggleTheme()">☀️ Light</button>
     <button class="link" onclick="logout()">Sign out</button>
   </header>
   <main>
@@ -152,8 +161,10 @@ function render(owners){
       <span class="tuyaTag ${o.tuya?'on':'off'}">${o.tuya?'Tuya connected':'No Tuya yet'}</span>
       <div class="acts">
         <button class="btn sm primary" onclick="openOwner(${o.id})">Open console</button>
+        <button class="btn sm" id="rbtn-${o.id}" onclick="toggleRooms(${o.id})">View rooms</button>
         <button class="btn sm danger" onclick="delOwner(${o.id},'${esc(o.username)}')">Delete</button>
       </div>
+      <div class="roomlist" id="rooms-${o.id}" style="display:none"></div>
     </div>`).join('');
 }
 function openAddOwner(){
@@ -185,7 +196,37 @@ async function delOwner(id,name){
   try{ await api('DELETE','/api/super/owners/'+id); toast('Owner deleted'); load(); }catch(e){ toast(e.message); }
 }
 
+async function toggleRooms(id){
+  const box=document.getElementById('rooms-'+id), btn=document.getElementById('rbtn-'+id);
+  if(box.style.display!=='none'){ box.style.display='none'; btn.textContent='View rooms'; return; }
+  box.style.display='block'; btn.textContent='Hide rooms';
+  if(!box.dataset.loaded){
+    box.innerHTML='<div style="color:var(--muted);font-size:13px;padding:8px 0">Loading…</div>';
+    try{
+      const {rooms}=await api('GET','/api/super/owners/'+id+'/rooms');
+      box.dataset.loaded='1';
+      box.innerHTML = rooms.length ? rooms.map(r=>`
+        <div class="rrow">
+          <span><span class="dot ${r.status}"></span>${esc(r.name)}${r.is_on?'':' <span style="color:var(--muted)">(off)</span>'}</span>
+          <span class="rb">${r.balance_kwh} kWh${r.tenant?' · '+esc(r.tenant):''}</span>
+        </div>`).join('') : '<div style="color:var(--muted);font-size:13px;padding:6px 0">No rooms yet</div>';
+    }catch(e){ box.innerHTML='<div style="color:#fca5a5;font-size:13px">'+esc(e.message)+'</div>'; }
+  }
+}
+
+function applyTheme(t){
+  document.body.classList.toggle('light', t==='light');
+  const b=document.getElementById('themeBtn'); if(b) b.textContent = t==='light' ? '🌙 Dark' : '☀️ Light';
+}
+function toggleTheme(){
+  const next=document.body.classList.contains('light')?'dark':'light';
+  try{localStorage.setItem('ge_master_theme',next)}catch{}
+  applyTheme(next);
+}
+
 (function(){
+  const theme=(()=>{try{return localStorage.getItem('ge_master_theme')||'light'}catch{return 'light'}})();
+  applyTheme(theme);
   ['u','p'].forEach(id=>$('#'+id).addEventListener('keydown',e=>{if(e.key==='Enter')doAuth();}));
   if(TOKEN){ api('GET','/api/super/owners').then(({owners})=>{$('#loginView').style.display='none';$('#appView').style.display='block';render(owners);}).catch(()=>logout()); }
 })();
