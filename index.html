@@ -119,6 +119,8 @@
   .statusline{font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;min-height:18px}
   .statusline b{color:var(--ink)}
   .liveload{font-size:12px;color:var(--energy);font-weight:600;margin:-6px 0 12px}
+  .predict{font-size:12px;color:var(--ink-soft);margin:-6px 0 12px;font-weight:500}
+  .predict.dim{opacity:.55;font-style:italic;font-weight:400}
 
   .tenant{font-size:13px;color:var(--ink-soft);border-top:1px dashed var(--line);padding-top:11px;margin-top:2px}
   .tenant .n{color:var(--ink);font-weight:500}
@@ -168,6 +170,15 @@
   .modal h3{font-family:"Space Grotesk";margin:0 0 4px;font-size:18px}
   .modal .desc{font-size:13px;color:var(--ink-soft);margin:0 0 16px}
   .modal .row{display:flex;gap:10px;margin-top:18px}
+  .ins-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
+  .ins-stat{background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .ins-stat .v{font-family:"Space Grotesk";font-size:19px;font-weight:700;color:var(--ink)}
+  .ins-stat .l{font-size:11.5px;color:var(--ink-soft);margin-top:2px}
+  .ins-head{font-family:"Space Grotesk";font-size:13px;text-transform:uppercase;letter-spacing:.03em;color:var(--ink-soft);margin:4px 0 8px}
+  .ins-alerts{display:flex;flex-direction:column;gap:7px;max-height:230px;overflow:auto}
+  .ins-alert{display:flex;align-items:flex-start;gap:9px;font-size:13.5px;color:var(--ink);background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+  .ins-alert .d{width:9px;height:9px;border-radius:50%;margin-top:4px;flex:none}
+  .ins-ok{font-size:13.5px;color:#1a7f5a;background:rgba(26,127,90,.08);border:1px solid rgba(26,127,90,.25);border-radius:10px;padding:11px 13px}
   .modal .row .btn{flex:1;justify-content:center;padding:12px}
   .preview{background:#fff7ec;border:1px solid #fde4bf;border-radius:11px;padding:11px 13px;
     font-size:14px;margin-top:12px;color:#92400e}
@@ -225,6 +236,7 @@
     <div class="toolbar">
       <h2>Rooms</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn sm" onclick="openInsights()">📊 Insights</button>
         <button class="btn sm" onclick="openTuyaSetup()">🔌 Connect device</button>
         <button class="btn sm" onclick="openPaymentSetup()">💳 Payment</button>
         <button class="btn primary sm" onclick="openRoomForm()">+ Add room</button>
@@ -363,6 +375,7 @@ function roomCard(r){
       </div>
       <div class="balance"><span class="v num">${kwh(r.balance_kwh)}</span><span class="u">kWh left</span></div>
       <div class="statusline">${statusText(r)} · ${idr(r.price_per_kwh)}/kWh</div>
+      ${r.days_left!=null && r.balance_kwh>0 ? `<div class="predict">≈ ${r.days_left} days left at recent usage</div>` : (r.balance_kwh>0 ? `<div class="predict dim">learning usage…</div>` : '')}
       ${liveHTML}
       <div class="actions">
         <button class="btn sm primary" onclick="openTopup(${r.id})">Top up</button>
@@ -567,6 +580,33 @@ async function checkout(roomId,name){
   try{ const r=await api('POST',`/api/owner/rooms/${roomId}/checkout`);
     toast(r.burnt_kwh>0?`Checked out · ${kwh(r.burnt_kwh)} kWh kept`:'Checked out'); loadRooms();
   }catch(e){ toast(e.message); }
+}
+
+/* ---------------- Insights (reports + smart alerts) ---------------- */
+async function openInsights(){
+  openModal(`<h3>Insights</h3><p class="desc">Loading your report…</p>`);
+  let data;
+  try{ data=await api('GET','/api/owner/insights'); }
+  catch(e){ openModal(`<h3>Insights</h3><p class="desc" style="color:var(--out)">${esc(e.message)}</p><div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`); return; }
+  const s=data.summary;
+  const occ = s.rooms_total ? Math.round(s.rooms_occupied/s.rooms_total*100) : 0;
+  const stat=(v,l)=>`<div class="ins-stat"><div class="v num">${v}</div><div class="l">${l}</div></div>`;
+  const badge={out:'#e5484d',soon:'#f5a623',low:'#f5a623',spike:'#d6409f',expire:'#3b82f6'};
+  const alertsHTML = data.alerts.length
+    ? data.alerts.map(a=>`<div class="ins-alert"><span class="d" style="background:${badge[a.level]||'#888'}"></span><span>${esc(a.msg)}</span></div>`).join('')
+    : `<div class="ins-ok">✓ All good — no alerts right now.</div>`;
+  openModal(`
+    <h3>Insights</h3>
+    <p class="desc">This month's money and electricity, plus anything that needs your attention. Predictions learn from each room's real usage.</p>
+    <div class="ins-grid">
+      ${stat(idr(s.revenue_month), 'Collected this month')}
+      ${stat(s.rooms_occupied+'/'+s.rooms_total, 'Rooms occupied ('+occ+'%)')}
+      ${stat(kwh(s.kwh_delivered_month)+' kWh', 'Electricity sold')}
+      ${stat(kwh(s.kwh_used_month)+' kWh', 'Electricity used')}
+    </div>
+    <div class="ins-head">Alerts</div>
+    <div class="ins-alerts">${alertsHTML}</div>
+    <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
 }
 
 /* ---------------- Payment (QRIS) ---------------- */
