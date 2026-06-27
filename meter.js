@@ -12,7 +12,7 @@
 // still build and test everything else.
 
 import db, { now } from "./db.js";
-import { getDeviceStatus, sendCommand, isTuyaConfigured } from "./tuya.js";
+import { getDeviceStatus, sendCommand, isTuyaConfigured, credsForOwner } from "./tuya.js";
 
 const INTERVAL_MS = Number(process.env.METER_INTERVAL_MS || 60_000);
 const LOW_BALANCE_KWH = Number(process.env.LOW_BALANCE_KWH || 5);
@@ -24,8 +24,9 @@ function readEnergyFromStatus(status, code) {
 
 function setRoomSwitch(room, on) {
   // best-effort relay control; failures are logged but don't stop the loop
-  if (!isTuyaConfigured() || !room.tuya_device_id) return;
-  sendCommand(room.tuya_device_id, room.switch_code, on).catch((e) =>
+  const creds = credsForOwner(room.owner_id);
+  if (!isTuyaConfigured(creds) || !room.tuya_device_id) return;
+  sendCommand(creds, room.tuya_device_id, room.switch_code, on).catch((e) =>
     console.error(`[meter] switch ${on ? "ON" : "OFF"} failed for ${room.name}:`, e.message)
   );
 }
@@ -43,10 +44,11 @@ async function processRoom(room) {
     return;
   }
 
-  if (!isTuyaConfigured() || !room.tuya_device_id) return; // nothing to meter yet
+  const creds = credsForOwner(room.owner_id);
+  if (!isTuyaConfigured(creds) || !room.tuya_device_id) return; // nothing to meter yet
 
   // ---- read the meter ----
-  const status = await getDeviceStatus(room.tuya_device_id);
+  const status = await getDeviceStatus(creds, room.tuya_device_id);
 
   // live load for the host dashboard (units vary by device, stored raw)
   const live_power = readEnergyFromStatus(status, "cur_power");
@@ -114,10 +116,7 @@ async function tick() {
 }
 
 export function startMeter() {
-  console.log(
-    `[meter] started — checking every ${INTERVAL_MS / 1000}s` +
-      (isTuyaConfigured() ? "" : " (Tuya not configured yet, device reads skipped)")
-  );
+  console.log(`[meter] started — checking every ${INTERVAL_MS / 1000}s (per-owner Tuya)`);
   tick(); // run once at startup
   setInterval(tick, INTERVAL_MS);
 }
