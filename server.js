@@ -476,6 +476,21 @@ app.get("/api/super/owners", requireSuper, (_req, res) => {
   res.json({ owners: data });
 });
 
+// rooms for one owner (master console expands these)
+app.get("/api/super/owners/:id/rooms", requireSuper, (req, res) => {
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id = ? ORDER BY id").all(req.params.id);
+  const data = rooms.map((r) => {
+    const tenant = db.prepare("SELECT name FROM tenants WHERE room_id = ? AND status='active'").get(r.id);
+    return {
+      id: r.id, name: r.name,
+      balance_kwh: Number((r.balance_kwh || 0).toFixed(2)),
+      status: r.status, is_on: !!r.is_on,
+      tenant: tenant ? tenant.name : null,
+    };
+  });
+  res.json({ rooms: data });
+});
+
 // create a new owner account
 app.post("/api/super/owners", requireSuper, (req, res) => {
   const { username, password, display_name } = req.body || {};
