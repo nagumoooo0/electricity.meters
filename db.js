@@ -68,6 +68,17 @@ CREATE TABLE IF NOT EXISTS consumption_log (
   created_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS rent_payments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL,
+  room_id     INTEGER NOT NULL,
+  owner_id    INTEGER,
+  period      TEXT NOT NULL,            -- billing month, e.g. '2026-06'
+  amount      REAL NOT NULL,
+  note        TEXT,
+  paid_at     TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token       TEXT PRIMARY KEY,
   role        TEXT NOT NULL,        -- owner | tenant
@@ -94,6 +105,8 @@ addColumn("rooms", "live_at TEXT");        // when the live reading was taken
 addColumn("rooms", "owner_id INTEGER");          // which owner this room belongs to
 addColumn("rooms", "utility TEXT DEFAULT 'electricity'"); // electricity | water | gas | other
 addColumn("rooms", "unit TEXT DEFAULT 'kWh'");           // display unit for this meter
+addColumn("tenants", "rent_amount REAL");                 // monthly rent in IDR (null = not tracked)
+addColumn("tenants", "rent_due_day INTEGER");             // day of month rent is due (1-28)
 addColumn("owners", "is_super INTEGER DEFAULT 0"); // 1 = super-admin (master console)
 addColumn("owners", "display_name TEXT");        // friendly name in the master console
 addColumn("owners", "tuya_access_id TEXT");      // each owner has their own Tuya keys
