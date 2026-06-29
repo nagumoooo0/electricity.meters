@@ -549,10 +549,24 @@ function openRoomForm(id){
       <label>Reading divisor <span class="hint">(raw → kWh; usually 100)</span></label>
       <input id="r_div" type="number" value="${editing?(r.energy_divisor??100):100}" />
     </details>
+    ${editing && r.tuya_device_id ? `
+    <details class="adv">
+      <summary>🔒 Tamper protection</summary>
+      <p class="hint" style="margin:8px 0">Lock the physical buttons on the breaker so a tenant can't switch power from the device — only this app can. (Works on devices that support child-lock.)</p>
+      <div style="display:flex;gap:8px">
+        <button class="btn sm" style="flex:1" onclick="setChildLock(${id},true)">🔒 Lock buttons</button>
+        <button class="btn sm" style="flex:1" onclick="setChildLock(${id},false)">🔓 Unlock buttons</button>
+      </div>
+      <p class="hint" style="margin:8px 0 0">Note: the device's reset/pairing hold can't be disabled in software — mount the breaker in a lockable enclosure so tenants can't reach it.</p>
+    </details>` : ''}
     <div class="row">
       <button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn primary" onclick="submitRoom(${id||0})">${editing?'Save':'Add room'}</button>
     </div>`);
+}
+async function setChildLock(id,on){
+  try{ await api('POST',`/api/owner/rooms/${id}/childlock`,{on}); toast(on?'Buttons locked':'Buttons unlocked'); }
+  catch(e){ toast(e.message); }
 }
 async function submitRoom(id){
   const payload={
@@ -669,8 +683,10 @@ async function openTuyaSetup(){
     </select>
     <button class="btn primary" style="width:100%;justify-content:center;margin-top:16px" onclick="saveTuyaKeys()">Save keys</button>
     <details class="adv" open style="margin-top:18px">
-      <summary>Test a device</summary>
-      <label>Tuya device ID</label>
+      <summary>Find &amp; test a device</summary>
+      <button class="btn" style="width:100%;justify-content:center;margin-top:12px" onclick="scanDevices()">🔍 Scan my Tuya devices</button>
+      <div id="t_scan"></div>
+      <label style="margin-top:14px">…or enter a device ID manually</label>
       <input id="t_dev" placeholder="from the Smart Life app" />
       <button class="btn" style="width:100%;justify-content:center;margin-top:12px" onclick="testTuyaDevice()">Test device</button>
       <div id="t_result"></div>
@@ -721,6 +737,28 @@ async function attachDevice(deviceId, d){
     toast('Device linked to room'); closeModal(); loadRooms();
   }catch(e){ toast(e.message); }
 }
+async function scanDevices(){
+  const box=document.getElementById('t_scan');
+  box.innerHTML='<div class="hint" style="margin-top:12px">Scanning your Tuya account…</div>';
+  try{
+    const r=await api('GET','/api/owner/tuya/devices');
+    if(!r.devices||!r.devices.length){ box.innerHTML='<div class="hint" style="margin-top:12px">No devices found on this account yet. Add one in the Smart Life app first.</div>'; return; }
+    const icon={breaker:'⚡',lock:'🔒',switch:'🔘',sensor:'📡',other:'🔌'};
+    box.innerHTML='<div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">'+
+      r.devices.map(d=>`
+        <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px">
+          <span style="font-size:18px">${icon[d.kind]||'🔌'}</span>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(d.name)}</div>
+            <div style="font-size:11.5px;color:var(--ink-soft)">${esc(d.kind)}${d.attached?' · already linked':''} · ${d.online?'<span style="color:var(--ok)">online</span>':'offline'}</div>
+          </div>
+          <button class="btn sm" onclick='useDevice("${esc(d.id)}")'>Use</button>
+        </div>`).join('')+'</div>';
+  }catch(e){
+    box.innerHTML=`<div class="preview" style="margin-top:12px;background:#fef2f2;border-color:#fecaca;color:#b91c1c">✕ ${esc(e.message)}</div>`;
+  }
+}
+function useDevice(id){ const f=document.getElementById('t_dev'); if(f) f.value=id; testTuyaDevice(); }
 
 /* ---------------- boot ---------------- */
 (async function(){
