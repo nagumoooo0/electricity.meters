@@ -92,6 +92,8 @@ addColumn("rooms", "live_at TEXT");        // when the live reading was taken
 
 // --- multi-owner platform ---
 addColumn("rooms", "owner_id INTEGER");          // which owner this room belongs to
+addColumn("rooms", "utility TEXT DEFAULT 'electricity'"); // electricity | water | gas | other
+addColumn("rooms", "unit TEXT DEFAULT 'kWh'");           // display unit for this meter
 addColumn("owners", "is_super INTEGER DEFAULT 0"); // 1 = super-admin (master console)
 addColumn("owners", "display_name TEXT");        // friendly name in the master console
 addColumn("owners", "tuya_access_id TEXT");      // each owner has their own Tuya keys
