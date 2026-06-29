@@ -179,6 +179,17 @@
   .ins-alert{display:flex;align-items:flex-start;gap:9px;font-size:13.5px;color:var(--ink);background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
   .ins-alert .d{width:9px;height:9px;border-radius:50%;margin-top:4px;flex:none}
   .ins-ok{font-size:13.5px;color:#1a7f5a;background:rgba(26,127,90,.08);border:1px solid rgba(26,127,90,.25);border-radius:10px;padding:11px 13px}
+  .rentchip{font-size:10.5px;padding:2px 7px;border-radius:999px;margin-left:6px;font-weight:600;white-space:nowrap}
+  .rentchip.ok{background:rgba(26,127,90,.12);color:#1a7f5a}
+  .rentchip.bad{background:#fef2f2;color:#b91c1c}
+  .rentchip.due{background:#fff7ed;color:#b45309}
+  .rent-state{font-size:13px;padding:10px 12px;border-radius:10px;margin-bottom:10px;background:var(--surface-2,#f5f6f8);color:var(--ink)}
+  .rent-state.ok{background:rgba(26,127,90,.08);color:#1a7f5a}
+  .rent-state.bad{background:#fef2f2;color:#b91c1c}
+  .rent-state.due{background:#fff7ed;color:#b45309}
+  .rent-head{font-family:"Space Grotesk";font-size:13px;text-transform:uppercase;letter-spacing:.03em;color:var(--ink-soft);margin:16px 0 8px}
+  .rent-hist{display:flex;flex-direction:column;gap:0;max-height:160px;overflow:auto}
+  .rent-hist .rrow{display:flex;justify-content:space-between;font-size:13px;padding:7px 0;border-bottom:1px solid var(--line)}
   .modal .row .btn{flex:1;justify-content:center;padding:12px}
   .preview{background:#fff7ec;border:1px solid #fde4bf;border-radius:11px;padding:11px 13px;
     font-size:14px;margin-top:12px;color:#92400e}
@@ -365,11 +376,13 @@ function roomCard(r){
   const turnOff = isElec ? 'Turn off' : 'Close';
   const liveHTML = (r.is_on && r.live_power!=null && isElec)
     ? `<div class="liveload">≈ ${Math.round(r.live_power)} W now</div>` : '';
+  const rentChip = (t && r.rent) ? rentChipHTML(r.rent) : '';
   const tenantHTML = t
-    ? `<div class="tenant"><span class="n">${esc(t.name)}</span> · until ${fmtDate(t.rental_end)}</div>`
+    ? `<div class="tenant"><span class="n">${esc(t.name)}</span> · until ${fmtDate(t.rental_end)}${rentChip}</div>`
     : `<div class="tenant"><span class="none">No tenant assigned</span></div>`;
   const tenantActions = t
-    ? `<button class="btn sm ghost" onclick="openExtend(${t.id},'${esc(t.name)}')">Extend</button>
+    ? `<button class="btn sm ghost" onclick="openRent(${t.id})">Rent</button>
+       <button class="btn sm ghost" onclick="openExtend(${t.id},'${esc(t.name)}')">Extend</button>
        <button class="btn sm ghost" onclick="checkout(${r.id},'${esc(t.name)}')">Check out</button>`
     : `<button class="btn sm ghost" onclick="openAddTenant(${r.id})">Add tenant</button>`;
   return `
@@ -481,6 +494,10 @@ function openAddTenant(roomId){
       <option value="3">3 months</option><option value="6">6 months</option>
       <option value="12">12 months</option>
     </select>
+    <label>Monthly rent (Rp) <span class="hint">optional — leave blank to skip rent tracking</span></label>
+    <input id="m_rent" type="number" inputmode="numeric" placeholder="e.g. 750000" />
+    <label>Rent due day of month <span class="hint">(1–28)</span></label>
+    <input id="m_dueday" type="number" inputmode="numeric" value="1" min="1" max="28" />
     <div class="row">
       <button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn primary" onclick="submitTenant(${roomId})">Create login</button>
@@ -488,9 +505,11 @@ function openAddTenant(roomId){
 }
 async function submitTenant(roomId){
   const name=$('#m_name').value.trim(), months=$('#m_months').value;
+  const rent_amount=Number($('#m_rent').value||0)||null;
+  const rent_due_day=Number($('#m_dueday').value||0)||null;
   if(!name){ toast('Enter a name'); return; }
   try{
-    const r=await api('POST','/api/owner/tenants',{room_id:roomId,name,months});
+    const r=await api('POST','/api/owner/tenants',{room_id:roomId,name,months,rent_amount,rent_due_day});
     const wa = encodeURIComponent(
       `Halo ${name}! Ini akun listrik kamar Anda di GoElektrik Power.\n\nUsername: ${r.username}\nKode: ${r.code}\n\nLogin untuk cek sisa listrik kapan saja. Top up lewat saya ya. Terima kasih!`);
     openModal(`
@@ -505,6 +524,60 @@ async function submitTenant(roomId){
       <a class="btn primary" style="width:100%;justify-content:center" href="https://wa.me/?text=${wa}" target="_blank" rel="noopener">Send on WhatsApp</a>
       <button class="btn ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="closeModal();loadRooms()">Done</button>`);
   }catch(e){ toast(e.message); }
+}
+
+/* ---- rent ---- */
+function curPeriod(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+function rentChipHTML(rent){
+  if(!rent) return '';
+  if(rent.state==='paid')    return ` <span class="rentchip ok">Rent paid</span>`;
+  if(rent.state==='overdue') return ` <span class="rentchip bad">Rent overdue ${rent.overdue_days}d</span>`;
+  return ` <span class="rentchip due">Rent due day ${rent.due_day}</span>`;
+}
+async function openRent(tenantId){
+  openModal(`<h3>Rent</h3><p class="desc">Loading…</p>`);
+  let d;
+  try{ d=await api('GET','/api/owner/tenants/'+tenantId+'/rent'); }
+  catch(e){ openModal(`<h3>Rent</h3><p class="desc" style="color:var(--out)">${esc(e.message)}</p><div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`); return; }
+  const st=d.status;
+  const statusLine = !d.rent_amount ? `<div class="rent-state">No monthly rent set yet — set it below to start tracking.</div>`
+    : st.state==='paid'    ? `<div class="rent-state ok">✓ Paid for ${st.period}</div>`
+    : st.state==='overdue' ? `<div class="rent-state bad">Overdue ${st.overdue_days} day(s) · ${idr(st.paid)} of ${idr(st.amount)} paid this month</div>`
+    :                        `<div class="rent-state due">Due on day ${st.due_day} · ${idr(st.paid)} of ${idr(st.amount)} paid this month</div>`;
+  const hist = (d.payments||[]).length
+    ? d.payments.map(p=>`<div class="rrow"><span>${esc(p.period)} · ${new Date(p.paid_at).toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'})}</span><span class="num">${idr(p.amount)}</span></div>`).join('')
+    : `<div class="hint" style="padding:6px 0">No payments recorded yet.</div>`;
+  openModal(`
+    <h3>Rent — ${esc(d.name)}</h3>
+    ${statusLine}
+    <label>Monthly rent (Rp)</label>
+    <input id="rt_amt" type="number" inputmode="numeric" value="${d.rent_amount||''}" placeholder="e.g. 750000" />
+    <label>Due day of month <span class="hint">(1–28)</span></label>
+    <input id="rt_day" type="number" min="1" max="28" value="${d.rent_due_day||1}" />
+    <button class="btn" style="width:100%;justify-content:center;margin-top:10px" onclick="saveRentTerms(${tenantId})">Save rent terms</button>
+    <div style="border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px">
+      <label>Record a payment — amount (Rp)</label>
+      <input id="rp_amt" type="number" inputmode="numeric" value="${d.rent_amount||''}" />
+      <label>For month <span class="hint">(YYYY-MM)</span></label>
+      <input id="rp_period" value="${curPeriod()}" />
+      <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" onclick="recordRent(${tenantId})">Record payment</button>
+    </div>
+    <div class="rent-head">Payment history</div>
+    <div class="rent-hist">${hist}</div>
+    <div class="row"><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
+}
+async function saveRentTerms(id){
+  const rent_amount=Number($('#rt_amt').value||0)||null;
+  const rent_due_day=Number($('#rt_day').value||0)||null;
+  try{ await api('PATCH','/api/owner/tenants/'+id+'/rent',{rent_amount,rent_due_day}); toast('Rent terms saved'); openRent(id); loadRooms(); }
+  catch(e){ toast(e.message); }
+}
+async function recordRent(id){
+  const amount=Number($('#rp_amt').value||0);
+  const period=($('#rp_period').value||'').trim()||curPeriod();
+  if(amount<=0){ toast('Enter the amount paid'); return; }
+  try{ await api('POST','/api/owner/tenants/'+id+'/rent',{amount,period}); toast('Payment recorded'); openRent(id); loadRooms(); }
+  catch(e){ toast(e.message); }
 }
 
 /* ---- extend duration ---- */
@@ -635,17 +708,17 @@ async function openInsights(){
   const s=data.summary;
   const occ = s.rooms_total ? Math.round(s.rooms_occupied/s.rooms_total*100) : 0;
   const stat=(v,l)=>`<div class="ins-stat"><div class="v num">${v}</div><div class="l">${l}</div></div>`;
-  const badge={out:'#e5484d',soon:'#f5a623',low:'#f5a623',spike:'#d6409f',expire:'#3b82f6'};
+  const badge={out:'#e5484d',rent:'#b91c1c',soon:'#f5a623',low:'#f5a623',spike:'#d6409f',expire:'#3b82f6'};
   const alertsHTML = data.alerts.length
     ? data.alerts.map(a=>`<div class="ins-alert"><span class="d" style="background:${badge[a.level]||'#888'}"></span><span>${esc(a.msg)}</span></div>`).join('')
     : `<div class="ins-ok">✓ All good — no alerts right now.</div>`;
   openModal(`
     <h3>Insights</h3>
-    <p class="desc">This month's money and electricity, plus anything that needs your attention. Predictions learn from each room's real usage.</p>
+    <p class="desc">This month's money and any rooms or tenants that need attention. Predictions learn from each room's real usage.</p>
     <div class="ins-grid">
-      ${stat(idr(s.revenue_month), 'Collected this month')}
+      ${stat(idr(s.rent_collected_month||0), 'Rent collected this month')}
+      ${stat(idr(s.revenue_month), 'Electricity top-ups this month')}
       ${stat(s.rooms_occupied+'/'+s.rooms_total, 'Rooms occupied ('+occ+'%)')}
-      ${stat(kwh(s.kwh_delivered_month)+' kWh', 'Electricity sold')}
       ${stat(kwh(s.kwh_used_month)+' kWh', 'Electricity used')}
     </div>
     <div class="ins-head">Alerts</div>
