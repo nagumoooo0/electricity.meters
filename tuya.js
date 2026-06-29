@@ -118,3 +118,36 @@ export async function sendCommand(creds, deviceId, code, value) {
     body: { commands: [{ code, value }] },
   });
 }
+
+// Discover every device linked to this owner's Tuya account (paginated).
+export async function listDevices(creds) {
+  const out = [];
+  let lastRowKey = "";
+  for (let page = 0; page < 6; page++) {
+    const query = { page_size: 100 };
+    if (lastRowKey) query.last_row_key = lastRowKey;
+    let r;
+    try {
+      r = await request(creds, "GET", "/v1.0/iot-01/associated-users/devices", { query });
+    } catch (e) {
+      if (out.length) break;      // partial result is still useful
+      throw e;
+    }
+    const batch = r.devices || r.list || [];
+    for (const d of batch) out.push(d);
+    if (!r.has_more) break;
+    lastRowKey = r.last_row_key || "";
+    if (!lastRowKey) break;
+  }
+  return out;
+}
+
+// Map Tuya category codes to a friendly device kind.
+export function deviceKind(category = "") {
+  const c = String(category).toLowerCase();
+  if (["dlq", "zndb", "cz", "pc", "tdq"].includes(c)) return "breaker";   // breaker / meter / socket
+  if (["ms", "jtmspro", "mc", "menyuo", "bxx", "jwbj", "ckqds", "videolock"].some((x) => c.includes(x))) return "lock";
+  if (["kg", "tgkg", "cjkg"].includes(c)) return "switch";
+  if (["wsdcg", "ldcg", "sj", "rqbj", "ywbj"].includes(c)) return "sensor";
+  return "other";
+}
