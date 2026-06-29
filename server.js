@@ -150,6 +150,8 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       live_at: r.live_at,
       avg_daily_kwh: Number(usage.avgDaily.toFixed(2)),
       days_left: dleft === null ? null : Number(dleft.toFixed(1)),
+      utility: r.utility || "electricity",
+      unit: r.unit || "kWh",
       tenant: tenant || null,
     };
   });
@@ -221,14 +223,16 @@ app.post("/api/owner/rooms", requireOwner, (req, res) => {
     energy_code = "forward_energy_total",
     energy_divisor = 100,
     price_per_kwh = 1500,
+    utility = "electricity",
+    unit = "kWh",
   } = req.body || {};
   if (!name) return res.status(400).json({ error: "name required" });
   const info = db
     .prepare(
-      `INSERT INTO rooms (name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, owner_id, created_at)
-       VALUES (?,?,?,?,?,?,?,?)`
+      `INSERT INTO rooms (name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, utility, unit, owner_id, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
     )
-    .run(name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, req.subjectId, now());
+    .run(name, tuya_device_id, switch_code, energy_code, energy_divisor, price_per_kwh, utility, unit, req.subjectId, now());
   res.json({ ok: true, id: info.lastInsertRowid });
 });
 
@@ -236,7 +240,7 @@ app.post("/api/owner/rooms", requireOwner, (req, res) => {
 app.patch("/api/owner/rooms/:id", requireOwner, (req, res) => {
   const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
-  const fields = ["name", "tuya_device_id", "switch_code", "energy_code", "energy_divisor", "price_per_kwh"];
+  const fields = ["name", "tuya_device_id", "switch_code", "energy_code", "energy_divisor", "price_per_kwh", "utility", "unit"];
   for (const f of fields) {
     if (req.body[f] !== undefined) {
       db.prepare(`UPDATE rooms SET ${f} = ? WHERE id = ?`).run(req.body[f], room.id);
@@ -393,8 +397,9 @@ app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
     ) || status.find((d) => typeof d.value === "boolean" && /switch/i.test(d.code));
     const energyDp =
       has(/forward_energy_total|total_forward_energy|energy_forward|total_energy|energy_total/i) ||
-      has(/add_ele|cur_kwh|total_kwh|forward_energy/i) ||
-      has(/energy|_ele$|electric/i);
+      has(/water_total|total_water|flow_total|total_flow|volume_total|total_volume|cubic_meter/i) ||
+      has(/add_ele|cur_kwh|total_kwh|forward_energy|add_flow|cur_flow/i) ||
+      has(/energy|_ele$|electric|flow|water|volume|gas/i);
 
     res.json({
       ok: true,
@@ -535,6 +540,8 @@ app.get("/api/tenant/me", requireTenant, (req, res) => {
     status: room.status, // ok | low | out
     power_on: !!room.is_on,
     price_per_kwh: room.price_per_kwh,
+    utility: room.utility || "electricity",
+    unit: room.unit || "kWh",
     recent_usage: recent,
   });
 });
