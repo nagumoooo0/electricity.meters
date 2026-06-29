@@ -640,6 +640,16 @@ app.post("/api/super/owners/:id/open", requireSuper, (req, res) => {
   res.json({ token: createSession("owner", owner.id), username: owner.username });
 });
 
+// reset an owner's password
+app.post("/api/super/owners/:id/reset-password", requireSuper, (req, res) => {
+  const owner = db.prepare("SELECT id FROM owners WHERE id = ? AND COALESCE(is_super,0)=0").get(req.params.id);
+  if (!owner) return res.status(404).json({ error: "Owner not found" });
+  const { password } = req.body || {};
+  if (!password || String(password).length < 4) return res.status(400).json({ error: "Password must be at least 4 characters" });
+  db.prepare("UPDATE owners SET pass_hash = ? WHERE id = ?").run(hash(password), owner.id);
+  res.json({ ok: true });
+});
+
 // Surface real errors to the app instead of a generic 500, so problems are legible.
 app.use((err, _req, res, _next) => {
   console.error("[error]", err.message);
