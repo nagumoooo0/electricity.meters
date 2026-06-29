@@ -43,7 +43,7 @@
   .stats .s .l{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
   .tuyaTag{font-size:11px;padding:3px 8px;border-radius:999px}
   .tuyaTag.on{background:rgba(52,211,153,.15);color:var(--ok)} .tuyaTag.off{background:rgba(255,255,255,.06);color:var(--muted)}
-  .owner .acts{display:flex;gap:8px;margin-top:6px}
+  .owner .acts{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
   .empty{background:var(--card);border:1px dashed var(--line);border-radius:var(--radius);padding:44px 24px;text-align:center;color:var(--muted)}
   .empty h3{font-family:"Space Grotesk";color:var(--text);margin:0 0 6px}
   /* auth */
@@ -162,6 +162,7 @@ function render(owners){
       <div class="acts">
         <button class="btn sm primary" onclick="openOwner(${o.id})">Open console</button>
         <button class="btn sm" id="rbtn-${o.id}" onclick="toggleRooms(${o.id})">View rooms</button>
+        <button class="btn sm" onclick="openResetPw(${o.id},'${esc(o.username)}')">Reset password</button>
         <button class="btn sm danger" onclick="delOwner(${o.id},'${esc(o.username)}')">Delete</button>
       </div>
       <div class="roomlist" id="rooms-${o.id}" style="display:none"></div>
@@ -189,6 +190,24 @@ async function openOwner(id){
     const r=await api('POST','/api/super/owners/'+id+'/open');
     try{ localStorage.setItem('ge_token', r.token); }catch{}
     window.location.href='/'; // open that owner's console
+  }catch(e){ toast(e.message); }
+}
+function genPw(){ return 'ge'+Math.random().toString(36).slice(2,8); }
+function openResetPw(id, username){
+  openModal(`<h3>Reset password</h3>
+    <p class="desc">Set a new password for <b>@${esc(username)}</b>, then share it with them. Their old password stops working.</p>
+    <label>New password</label><input id="rp_new" value="${genPw()}" />
+    <div class="row"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="submitResetPw(${id},'${esc(username)}')">Update password</button></div>`);
+}
+async function submitResetPw(id, username){
+  const password=document.getElementById('rp_new').value.trim();
+  if(password.length<4){ toast('Password must be at least 4 characters'); return; }
+  try{
+    await api('POST','/api/super/owners/'+id+'/reset-password',{password});
+    openModal(`<h3>Password updated</h3>
+      <div class="cred">Username: <b>${esc(username)}</b><br>New password: <b>${esc(password)}</b></div>
+      <p class="desc" style="margin-top:12px">Give these to the owner — they can sign in at the main app URL. The old password no longer works.</p>
+      <button class="btn primary" style="width:100%;justify-content:center" onclick="closeModal()">Done</button>`);
   }catch(e){ toast(e.message); }
 }
 async function delOwner(id,name){
