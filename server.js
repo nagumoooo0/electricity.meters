@@ -13,7 +13,7 @@ import {
   requireRole,
   makeAccessCode,
 } from "./auth.js";
-import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsForOwner } from "./tuya.js";
+import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsForOwner, listDevices, deviceKind } from "./tuya.js";
 import { startMeter } from "./meter.js";
 
 const app = express();
@@ -411,6 +411,47 @@ app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
     });
   } catch (e) {
     res.status(502).json({ ok: false, error: e.message });
+  }
+});
+
+// Auto-discover all devices on this owner's Tuya account (no typing device IDs).
+app.get("/api/owner/tuya/devices", requireOwner, async (req, res) => {
+  const creds = credsForOwner(req.subjectId);
+  if (!isTuyaConfigured(creds)) return res.status(400).json({ ok: false, error: "Connect your Tuya keys first" });
+  // which device IDs are already attached to this owner's rooms?
+  const used = new Set(
+    db.prepare("SELECT tuya_device_id FROM rooms WHERE owner_id=? AND tuya_device_id IS NOT NULL")
+      .all(req.subjectId).map((r) => r.tuya_device_id)
+  );
+  try {
+    const devices = await listDevices(creds);
+    const data = devices.map((d) => ({
+      id: d.id,
+      name: d.name || d.id,
+      online: !!d.online,
+      category: d.category || "",
+      kind: deviceKind(d.category),
+      product: d.product_name || "",
+      attached: used.has(d.id),
+    }));
+    res.json({ ok: true, devices: data });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
+  }
+});
+
+// Lock the physical buttons on a room's breaker (child lock), if the device supports it.
+app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  if (!room.tuya_device_id) return res.status(400).json({ error: "No device attached to this room" });
+  const on = !!req.body?.on;
+  const creds = credsForOwner(req.subjectId);
+  try {
+    await sendCommand(creds, room.tuya_device_id, "child_lock", on);
+    res.json({ ok: true, child_lock: on });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: "This device may not support button lock. (" + e.message + ")" });
   }
 });
 
