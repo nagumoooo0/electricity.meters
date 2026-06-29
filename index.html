@@ -727,9 +727,9 @@ async function openInsights(){
 }
 
 /* ---------------- Payment (QRIS) ---------------- */
-let pendingQris=null;
+let pendingQris=null, qrisRemoved=false;
 async function openPaymentSetup(){
-  pendingQris=null;
+  pendingQris=null; qrisRemoved=false;
   let p={qris:null,payment_note:''};
   try{ p=await api('GET','/api/owner/payment'); }catch{}
   openModal(`
@@ -739,7 +739,10 @@ async function openPaymentSetup(){
     <div style="margin:6px 0">
       <img id="p_preview" src="${p.qris||''}" style="${p.qris?'':'display:none;'}max-width:180px;border-radius:12px;border:1px solid var(--line)" />
     </div>
-    <input type="file" accept="image/*" id="p_file" onchange="loadQrisFile(event)" style="font-size:13px" />
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="file" accept="image/*" id="p_file" onchange="loadQrisFile(event)" style="font-size:13px" />
+      <button type="button" id="p_removeBtn" class="btn sm" style="${p.qris?'':'display:none'}" onclick="removeQris()">Remove photo</button>
+    </div>
     <label style="margin-top:14px">Note to tenants (optional)</label>
     <input id="p_note" placeholder="e.g. Setelah bayar, kirim bukti ke WA 08xx" value="${esc(p.payment_note||'')}" />
     <div class="row">
@@ -751,12 +754,24 @@ function loadQrisFile(e){
   const f=e.target.files[0]; if(!f) return;
   if(f.size>2*1024*1024){ toast('Image too big (max 2MB)'); return; }
   const r=new FileReader();
-  r.onload=()=>{ pendingQris=r.result; const img=document.getElementById('p_preview'); img.src=r.result; img.style.display='block'; };
+  r.onload=()=>{
+    pendingQris=r.result; qrisRemoved=false;
+    const img=document.getElementById('p_preview'); img.src=r.result; img.style.display='block';
+    const rb=document.getElementById('p_removeBtn'); if(rb) rb.style.display='';
+  };
   r.readAsDataURL(f);
+}
+function removeQris(){
+  pendingQris=null; qrisRemoved=true;
+  const img=document.getElementById('p_preview'); if(img){ img.src=''; img.style.display='none'; }
+  const f=document.getElementById('p_file'); if(f) f.value='';
+  const rb=document.getElementById('p_removeBtn'); if(rb) rb.style.display='none';
+  toast('Photo will be removed when you save');
 }
 async function savePayment(){
   const payload={ payment_note: document.getElementById('p_note').value };
-  if(pendingQris) payload.qris=pendingQris;
+  if(qrisRemoved) payload.qris=null;
+  else if(pendingQris) payload.qris=pendingQris;
   try{ await api('POST','/api/owner/payment',payload); closeModal(); toast('Payment info saved'); }
   catch(e){ toast(e.message); }
 }
