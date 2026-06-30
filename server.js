@@ -492,13 +492,22 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
 
 /* ---------- per-owner payment (QRIS) ---------- */
 app.get("/api/owner/payment", requireOwner, (req, res) => {
-  const o = db.prepare("SELECT qris_image, payment_note FROM owners WHERE id = ?").get(req.subjectId);
-  res.json({ qris: o?.qris_image || null, payment_note: o?.payment_note || "" });
+  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name FROM owners WHERE id = ?").get(req.subjectId);
+  res.json({
+    qris: o?.qris_image || null,
+    payment_note: o?.payment_note || "",
+    bank_name: o?.bank_name || "",
+    bank_account_number: o?.bank_account_number || "",
+    bank_account_name: o?.bank_account_name || "",
+  });
 });
 app.post("/api/owner/payment", requireOwner, (req, res) => {
-  const { qris, payment_note } = req.body || {};
+  const { qris, payment_note, bank_name, bank_account_number, bank_account_name } = req.body || {};
   if (qris !== undefined) db.prepare("UPDATE owners SET qris_image = ? WHERE id = ?").run(qris || null, req.subjectId);
   if (payment_note !== undefined) db.prepare("UPDATE owners SET payment_note = ? WHERE id = ?").run(payment_note || "", req.subjectId);
+  if (bank_name !== undefined) db.prepare("UPDATE owners SET bank_name = ? WHERE id = ?").run(bank_name || null, req.subjectId);
+  if (bank_account_number !== undefined) db.prepare("UPDATE owners SET bank_account_number = ? WHERE id = ?").run(bank_account_number || null, req.subjectId);
+  if (bank_account_name !== undefined) db.prepare("UPDATE owners SET bank_account_name = ? WHERE id = ?").run(bank_account_name || null, req.subjectId);
   res.json({ ok: true });
 });
 
@@ -627,13 +636,106 @@ app.get("/api/tenant/payment", requireTenant, (req, res) => {
   const tenant = db.prepare("SELECT room_id FROM tenants WHERE id = ?").get(req.subjectId);
   if (!tenant) return res.status(404).json({ error: "Not found" });
   const room = db.prepare("SELECT owner_id, price_per_kwh FROM rooms WHERE id = ?").get(tenant.room_id);
-  const owner = room ? db.prepare("SELECT qris_image, payment_note, display_name, username FROM owners WHERE id = ?").get(room.owner_id) : null;
+  const owner = room ? db.prepare("SELECT qris_image, payment_note, display_name, username, bank_name, bank_account_number, bank_account_name FROM owners WHERE id = ?").get(room.owner_id) : null;
   res.json({
     qris: owner?.qris_image || null,
     payment_note: owner?.payment_note || "",
     owner_name: owner?.display_name || owner?.username || "",
     price_per_kwh: room?.price_per_kwh || null,
+    bank_name: owner?.bank_name || "",
+    bank_account_number: owner?.bank_account_number || "",
+    bank_account_name: owner?.bank_account_name || "",
   });
+});
+
+/* ---------- payment proof (tenant uploads → owner approves) ---------- */
+// Tenant uploads proof of a payment they made (electricity top-up).
+app.post("/api/tenant/payment-requests", requireTenant, (req, res) => {
+  const tenant = db.prepare("SELECT * FROM tenants WHERE id = ?").get(req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Not found" });
+  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(tenant.room_id);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  const amount = Number(req.body?.amount);
+  if (!amount || amount <= 0) return res.status(400).json({ error: "Enter the amount you paid" });
+  const kind = req.body?.kind === "rent" ? "rent" : "electricity";
+  const pending = db.prepare("SELECT COUNT(*) n FROM payment_requests WHERE tenant_id=? AND status='pending'").get(tenant.id).n;
+  if (pending >= 5) return res.status(429).json({ error: "You already have payments waiting for review." });
+  db.prepare(
+    `INSERT INTO payment_requests (owner_id, room_id, tenant_id, kind, amount, proof_image, note, status, created_at)
+     VALUES (?,?,?,?,?,?,?, 'pending', ?)`
+  ).run(room.owner_id, room.id, tenant.id, kind, amount, req.body?.proof || null, req.body?.note || null, now());
+  res.json({ ok: true });
+});
+
+// Tenant sees the status of their own submissions.
+app.get("/api/tenant/payment-requests", requireTenant, (req, res) => {
+  const rows = db.prepare(
+    "SELECT id, kind, amount, status, reject_reason, created_at, decided_at FROM payment_requests WHERE tenant_id=? ORDER BY id DESC LIMIT 8"
+  ).all(req.subjectId);
+  res.json({ requests: rows });
+});
+
+// Owner: count of pending proofs (for the dashboard badge).
+app.get("/api/owner/payment-requests/count", requireOwner, (req, res) => {
+  const n = db.prepare("SELECT COUNT(*) n FROM payment_requests WHERE owner_id=? AND status='pending'").get(req.subjectId).n;
+  res.json({ pending: n });
+});
+
+// Owner: list proofs — pending (with image) first, then recent decided (without image).
+app.get("/api/owner/payment-requests", requireOwner, (req, res) => {
+  const rows = db.prepare(`
+    SELECT pr.*, t.name AS tenant_name, r.name AS room_name, r.unit AS unit, r.price_per_kwh AS price_per_kwh
+    FROM payment_requests pr
+    JOIN rooms r ON pr.room_id = r.id
+    LEFT JOIN tenants t ON pr.tenant_id = t.id
+    WHERE pr.owner_id = ?
+    ORDER BY CASE pr.status WHEN 'pending' THEN 0 ELSE 1 END, pr.id DESC
+    LIMIT 30`).all(req.subjectId);
+  const data = rows.map((x) => ({
+    id: x.id, kind: x.kind, amount: x.amount, period: x.period,
+    status: x.status, note: x.note, reject_reason: x.reject_reason,
+    proof: x.status === "pending" ? (x.proof_image || null) : null, // images only for pending (keeps it light)
+    has_proof: !!x.proof_image,
+    tenant_name: x.tenant_name, room_name: x.room_name, unit: x.unit || "kWh",
+    kwh: x.kind === "electricity" && x.price_per_kwh ? Number((x.amount / x.price_per_kwh).toFixed(2)) : null,
+    created_at: x.created_at, decided_at: x.decided_at,
+  }));
+  res.json({ requests: data, pending: data.filter((d) => d.status === "pending").length });
+});
+
+// Owner approves: performs the top-up or rent payment, exactly like doing it manually.
+app.post("/api/owner/payment-requests/:id/approve", requireOwner, (req, res) => {
+  const pr = db.prepare("SELECT * FROM payment_requests WHERE id=? AND owner_id=?").get(req.params.id, req.subjectId);
+  if (!pr) return res.status(404).json({ error: "Request not found" });
+  if (pr.status !== "pending") return res.status(400).json({ error: "Already decided" });
+  const room = db.prepare("SELECT * FROM rooms WHERE id=?").get(pr.room_id);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+
+  if (pr.kind === "rent") {
+    const period = (pr.period || currentPeriod()).slice(0, 7);
+    db.prepare("INSERT INTO rent_payments (tenant_id, room_id, owner_id, period, amount, note, paid_at) VALUES (?,?,?,?,?,?,?)")
+      .run(pr.tenant_id, pr.room_id, req.subjectId, period, pr.amount, "tenant proof approved", now());
+  } else {
+    const kwh = room.price_per_kwh ? pr.amount / room.price_per_kwh : 0;
+    db.prepare("UPDATE rooms SET balance_kwh = balance_kwh + ? WHERE id = ?").run(kwh, room.id);
+    const fresh = db.prepare("SELECT balance_kwh FROM rooms WHERE id = ?").get(room.id);
+    const low = Number(process.env.LOW_BALANCE_KWH || 5);
+    db.prepare("UPDATE rooms SET status = ? WHERE id = ?").run(fresh.balance_kwh <= low ? "low" : "ok", room.id);
+    db.prepare("INSERT INTO transactions (room_id, tenant_id, type, idr_amount, kwh_amount, note, created_at) VALUES (?,?,?,?,?,?,?)")
+      .run(room.id, pr.tenant_id, "topup", pr.amount, kwh, "tenant proof approved", now());
+  }
+  db.prepare("UPDATE payment_requests SET status='approved', decided_at=? WHERE id=?").run(now(), pr.id);
+  res.json({ ok: true });
+});
+
+// Owner rejects with an optional reason.
+app.post("/api/owner/payment-requests/:id/reject", requireOwner, (req, res) => {
+  const pr = db.prepare("SELECT * FROM payment_requests WHERE id=? AND owner_id=?").get(req.params.id, req.subjectId);
+  if (!pr) return res.status(404).json({ error: "Request not found" });
+  if (pr.status !== "pending") return res.status(400).json({ error: "Already decided" });
+  db.prepare("UPDATE payment_requests SET status='rejected', reject_reason=?, decided_at=? WHERE id=?")
+    .run(req.body?.reason || null, now(), pr.id);
+  res.json({ ok: true });
 });
 
 /* ======================================================================
