@@ -79,6 +79,22 @@ CREATE TABLE IF NOT EXISTS rent_payments (
   paid_at     TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS payment_requests (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id      INTEGER,
+  room_id       INTEGER,
+  tenant_id     INTEGER,
+  kind          TEXT NOT NULL DEFAULT 'electricity', -- electricity | rent
+  amount        REAL NOT NULL,                       -- IDR the tenant says they paid
+  period        TEXT,                                -- for rent (YYYY-MM)
+  proof_image   TEXT,                                -- base64 data URL of the bukti bayar
+  note          TEXT,
+  status        TEXT NOT NULL DEFAULT 'pending',     -- pending | approved | rejected
+  reject_reason TEXT,
+  created_at    TEXT NOT NULL,
+  decided_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token       TEXT PRIMARY KEY,
   role        TEXT NOT NULL,        -- owner | tenant
@@ -114,6 +130,9 @@ addColumn("owners", "tuya_access_secret TEXT");
 addColumn("owners", "tuya_region TEXT");
 addColumn("owners", "qris_image TEXT");          // base64 PNG of the owner's QRIS
 addColumn("owners", "payment_note TEXT");        // owner's top-up instructions to tenants
+addColumn("owners", "bank_name TEXT");           // e.g. BCA, Mandiri
+addColumn("owners", "bank_account_number TEXT"); // account number for transfers
+addColumn("owners", "bank_account_name TEXT");   // account holder name
 
 // Backfill: hand any unassigned rooms to the first real owner, and move the old
 // global Tuya keys onto that owner so the existing device keeps working.
