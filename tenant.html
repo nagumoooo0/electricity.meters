@@ -118,6 +118,23 @@
   .t-modal{background:var(--card);width:100%;max-width:420px;border-radius:20px 20px 0 0;padding:22px;max-height:90vh;overflow:auto}
   @media(min-width:560px){.t-modal{border-radius:20px}}
   .t-modal h3{font-family:"Space Grotesk";margin:0 0 6px;font-size:18px}
+  .tp-note{font-size:13px;color:var(--text);background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin-bottom:12px}
+  .tp-divider{height:1px;background:var(--line);margin:16px 0}
+  .tp-head{font-family:"Space Grotesk";font-size:13px;font-weight:600;margin:0 0 6px}
+  .t-modal input[type=number]{width:100%;font:inherit;font-size:15px;padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--bg2);color:var(--text)}
+  .tp-err{color:#ef4444;font-size:12.5px;margin-top:8px;min-height:14px}
+  .tp-ok{font-size:14px;color:#16a34a;background:rgba(22,163,74,.1);border:1px solid rgba(22,163,74,.3);border-radius:10px;padding:14px;margin:8px 0 14px}
+  .tp-req{display:flex;justify-content:space-between;align-items:center;font-size:13.5px;padding:7px 0;border-bottom:1px solid var(--line)}
+  .tp-pill{font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px}
+  .tp-reason{font-size:12px;color:#ef4444;padding:0 0 7px}
+  .tp-bank{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+  .tp-bank-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 0;font-size:13.5px}
+  .tp-bank-l{color:var(--muted);font-size:12.5px}
+  .tp-bank-v{color:var(--text);font-weight:600;text-align:right}
+  .tp-copy{font:inherit;font-size:11px;font-weight:600;background:var(--energy);color:#231600;border:none;border-radius:7px;padding:3px 8px;margin-left:6px;cursor:pointer}
+  .tp-presets{display:flex;gap:8px;margin-bottom:10px}
+  .tp-preset{flex:1;font:inherit;font-size:13px;font-weight:600;padding:9px 0;border:1px solid var(--line);border-radius:10px;background:var(--bg2);color:var(--text);cursor:pointer}
+  .tp-preset:active{background:var(--energy);color:#231600;border-color:var(--energy)}
 </style>
 </head>
 <body>
@@ -199,7 +216,16 @@ const T={
     fill:"Isi username dan kode",
     topup:"Isi Listrik",close:"Tutup",
     topupHint:"Scan QRIS pemilik kos untuk membayar, lalu kabari pemilik agar listrik Anda ditambahkan.",
-    noPay:"Pemilik kos belum mengatur pembayaran. Silakan hubungi pemilik untuk mengisi listrik."},
+    noPay:"Pemilik kos belum mengatur pembayaran. Silakan hubungi pemilik untuk mengisi listrik.",
+    paidQ:"Sudah bayar?",done:"Selesai",
+    sendProofHint:"Upload bukti transfer/QRIS. Pemilik akan memeriksa lalu menambah listrik Anda.",
+    amountPaid:"Jumlah dibayar (Rp)",sendProof:"Kirim bukti",
+    proofSent:"Terkirim! Pemilik akan memeriksa dan menambah listrik Anda.",
+    myRequests:"Status pembayaran",stPending:"Menunggu",stApproved:"Disetujui",stRejected:"Ditolak",
+    needAmount:"Masukkan jumlah yang dibayar",needProof:"Pilih foto bukti bayar",
+    bankTransfer:"Transfer bank",bank:"Bank",acctNo:"No. rekening",acctName:"Atas nama",copy:"Salin",copied:"Tersalin",
+    apprTitle:"Pembayaran disetujui ✓",apprBody:"Listrik Anda sudah ditambahkan.",
+    rejTitle:"Pembayaran ditolak",rejBody:"Silakan periksa dan kirim bukti lagi."},
   en:{loginTitle:"My Electricity",loginSub:"Sign in to check your room's balance",username:"Username",code:"Access code",
     signin:"Sign in",signout:"Sign out",left:"kWh left",validUntil:"Valid until",price:"Price",
     enableNotif:"🔔 Enable alerts",notifOn:"🔔 Alerts on",recent:"Recent usage",
@@ -210,35 +236,98 @@ const T={
     fill:"Enter username and code",
     topup:"Top Up",close:"Close",
     topupHint:"Scan your owner's QRIS to pay, then let them know so they add your kWh.",
-    noPay:"Your owner hasn't set up payment yet. Please contact them to top up."}
+    noPay:"Your owner hasn't set up payment yet. Please contact them to top up.",
+    paidQ:"Paid already?",done:"Done",
+    sendProofHint:"Upload your transfer/QRIS receipt. Your owner will check it and add your electricity.",
+    amountPaid:"Amount you paid (Rp)",sendProof:"Send proof",
+    proofSent:"Sent! Your owner will check it and add your electricity.",
+    myRequests:"Payment status",stPending:"Pending",stApproved:"Approved",stRejected:"Rejected",
+    needAmount:"Enter the amount you paid",needProof:"Choose a proof photo",
+    bankTransfer:"Bank transfer",bank:"Bank",acctNo:"Account no.",acctName:"Account name",copy:"Copy",copied:"Copied",
+    apprTitle:"Payment approved ✓",apprBody:"Your electricity has been added.",
+    rejTitle:"Payment rejected",rejBody:"Please check and send proof again."}
 };
 const tr=k=>T[LANG][k]||k;
 const escT=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 function closeTopUp(){ document.getElementById('tOverlay').classList.remove('show'); }
+let proofData=null;
 async function openTopUp(){
   const ov=document.getElementById('tOverlay'), m=document.getElementById('tModal');
   m.innerHTML=`<div style="text-align:center;color:var(--muted);padding:24px">…</div>`;
   ov.classList.add('show');
+  proofData=null;
   try{
-    const p=await api('GET','/api/tenant/payment');
-    const note=p.payment_note?`<div style="font-size:13px;color:var(--text);background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin-bottom:12px">${escT(p.payment_note)}</div>`:'';
-    if(p.qris){
-      m.innerHTML=`<h3>${tr('topup')}</h3>
-        <p style="font-size:13px;color:var(--muted);margin:0 0 14px">${tr('topupHint')}</p>
-        <img src="${p.qris}" alt="QRIS" style="width:100%;max-width:280px;display:block;margin:0 auto 14px;border-radius:12px;background:#fff;padding:8px" />
-        ${note}
-        <button class="btn" style="width:100%;margin-top:0" onclick="closeTopUp()">${tr('close')}</button>`;
-    } else {
-      m.innerHTML=`<h3>${tr('topup')}</h3>
-        <p style="font-size:14px;color:var(--muted);margin:0 0 16px">${tr('noPay')}</p>
-        ${note}
-        <button class="btn" style="width:100%;margin-top:0" onclick="closeTopUp()">${tr('close')}</button>`;
-    }
+    const [p, rq] = await Promise.all([
+      api('GET','/api/tenant/payment'),
+      api('GET','/api/tenant/payment-requests').catch(()=>({requests:[]}))
+    ]);
+    renderTopUp(p, rq.requests||[]);
   }catch(e){
     m.innerHTML=`<h3>${tr('topup')}</h3><p style="color:var(--out);font-size:14px">${escT(e.message)}</p>
       <button class="btn" style="width:100%;margin-top:8px" onclick="closeTopUp()">${tr('close')}</button>`;
   }
+}
+function renderTopUp(p, reqs){
+  const m=document.getElementById('tModal');
+  const note=p.payment_note?`<div class="tp-note">${escT(p.payment_note)}</div>`:'';
+  const hasQris=!!p.qris, hasBank=!!p.bank_account_number;
+  let methods='';
+  if(hasQris){
+    methods += `<p style="font-size:13px;color:var(--muted);margin:0 0 12px">${tr('topupHint')}</p>
+      <img src="${p.qris}" alt="QRIS" style="width:100%;max-width:230px;display:block;margin:0 auto 12px;border-radius:12px;background:#fff;padding:8px" />`;
+  }
+  if(hasBank){
+    methods += `<div class="tp-head" style="margin-top:${hasQris?'6px':'0'}">${tr('bankTransfer')}</div>
+      <div class="tp-bank">
+        <div class="tp-bank-row"><span class="tp-bank-l">${tr('bank')}</span><span class="tp-bank-v">${escT(p.bank_name)}</span></div>
+        <div class="tp-bank-row"><span class="tp-bank-l">${tr('acctNo')}</span><span class="tp-bank-v">${escT(p.bank_account_number)} <button class="tp-copy" onclick="copyAcct('${escT(p.bank_account_number)}',this)">${tr('copy')}</button></span></div>
+        <div class="tp-bank-row"><span class="tp-bank-l">${tr('acctName')}</span><span class="tp-bank-v">${escT(p.bank_account_name)}</span></div>
+      </div>`;
+  }
+  if(!hasQris && !hasBank){ methods += `<p style="font-size:14px;color:var(--muted);margin:0 0 12px">${tr('noPay')}</p>`; }
+  methods += note;
+  const stMap={pending:['stPending','#f5a623'],approved:['stApproved','#16a34a'],rejected:['stRejected','#ef4444']};
+  const reqHTML = reqs.length ? `<div class="tp-head">${tr('myRequests')}</div>`+reqs.slice(0,4).map(r=>{
+    const s=stMap[r.status]||stMap.pending;
+    return `<div class="tp-req"><span>Rp ${new Intl.NumberFormat('id-ID').format(r.amount)}</span>
+      <span class="tp-pill" style="background:${s[1]}22;color:${s[1]}">${tr(s[0])}</span></div>
+      ${r.status==='rejected'&&r.reject_reason?`<div class="tp-reason">${escT(r.reject_reason)}</div>`:''}`;
+  }).join('') : '';
+  m.innerHTML=`<h3>${tr('topup')}</h3>
+    ${methods}
+    <div class="tp-divider"></div>
+    <div class="tp-head">${tr('paidQ')}</div>
+    <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px">${tr('sendProofHint')}</p>
+    <div class="tp-presets">${[20000,50000,100000,200000].map(v=>`<button type="button" class="tp-preset" onclick="document.getElementById('tp_amt').value=${v}">${v/1000}k</button>`).join('')}</div>
+    <input id="tp_amt" type="number" inputmode="numeric" placeholder="${tr('amountPaid')}" />
+    <input type="file" accept="image/*" id="tp_file" onchange="loadProofFile(event)" style="margin-top:10px;font-size:13px;width:100%" />
+    <img id="tp_preview" style="display:none;max-width:140px;margin-top:10px;border-radius:10px;border:1px solid var(--line)" />
+    <div id="tp_err" class="tp-err"></div>
+    <button class="btn" style="width:100%;margin-top:12px" onclick="submitProof()">${tr('sendProof')}</button>
+    ${reqHTML}
+    <button class="notif" style="margin-top:10px" onclick="closeTopUp()">${tr('close')}</button>`;
+}
+function copyAcct(n,btn){ try{navigator.clipboard.writeText(n);}catch{} if(btn){const o=btn.textContent;btn.textContent=tr('copied');setTimeout(()=>{btn.textContent=o;},1200);} }
+function loadProofFile(e){
+  const f=e.target.files[0]; if(!f) return;
+  if(f.size>2*1024*1024){ document.getElementById('tp_err').textContent='Max 2MB'; return; }
+  const r=new FileReader();
+  r.onload=()=>{ proofData=r.result; const img=document.getElementById('tp_preview'); img.src=r.result; img.style.display='block'; document.getElementById('tp_err').textContent=''; };
+  r.readAsDataURL(f);
+}
+async function submitProof(){
+  const err=document.getElementById('tp_err');
+  const amount=Number(document.getElementById('tp_amt').value||0);
+  if(amount<=0){ err.textContent=tr('needAmount'); return; }
+  if(!proofData){ err.textContent=tr('needProof'); return; }
+  try{
+    await api('POST','/api/tenant/payment-requests',{amount,proof:proofData});
+    proofData=null;
+    document.getElementById('tModal').innerHTML=`<h3>${tr('topup')}</h3><div class="tp-ok">✓ ${tr('proofSent')}</div>
+      <button class="btn" style="width:100%;margin-top:4px" onclick="openTopUp()">${tr('done')}</button>`;
+    refresh();
+  }catch(e){ err.textContent=e.message; }
 }
 
 function applyLang(){
@@ -287,14 +376,35 @@ async function enterHome(){
 async function refresh(){
   try{ const d=await api('GET','/api/tenant/me'); window._data=d; paint(d); maybeNotify(d); }
   catch(e){ /* keep last screen */ }
+  checkMyRequests();
+}
+let knownReqStatus=null; // id -> status; null until first load
+async function checkMyRequests(){
+  try{
+    const {requests}=await api('GET','/api/tenant/payment-requests');
+    if(knownReqStatus===null){ knownReqStatus=new Map(requests.map(r=>[r.id,r.status])); return; }
+    for(const r of requests){
+      const prev=knownReqStatus.get(r.id);
+      if(prev==='pending' && r.status!=='pending' && 'Notification' in window && Notification.permission==='granted'){
+        const approved=r.status==='approved';
+        const title=approved?tr('apprTitle'):tr('rejTitle');
+        const body=approved?tr('apprBody'):(r.reject_reason||tr('rejBody'));
+        try{ new Notification(title,{body}); }catch{}
+      }
+      knownReqStatus.set(r.id,r.status);
+    }
+  }catch{}
 }
 
 function paint(d){
   if(!d) return;
+  const unit = d.unit || 'kWh';
+  window.CUR_UNIT = unit;
   $('#roomTitle').textContent=d.room||'';
   $('#balNum').textContent=Number(d.balance_kwh||0).toFixed(2);
+  const balU=document.querySelector('.bal-u span'); if(balU) balU.textContent = unit + (LANG==='id'?' tersisa':' left');
   $('#untilVal').textContent=new Date(d.rental_end).toLocaleDateString(LANG==='id'?'id-ID':'en-GB',{day:'numeric',month:'short',year:'numeric'});
-  $('#priceVal').textContent='Rp '+new Intl.NumberFormat('id-ID').format(d.price_per_kwh||0);
+  $('#priceVal').textContent='Rp '+new Intl.NumberFormat('id-ID').format(d.price_per_kwh||0)+' / '+unit;
 
   const hero=$('#hero'), ring=$('#ring'), alertBox=$('#alert');
   hero.className='hero s-'+d.status;
@@ -308,7 +418,7 @@ function paint(d){
   const list=$('#recentList'), rows=d.recent_usage||[];
   list.innerHTML = rows.length ? rows.slice(0,6).map(x=>`
     <div class="row"><span>${new Date(x.created_at).toLocaleString(LANG==='id'?'id-ID':'en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>
-    <span class="u">−${Number(x.kwh_used).toFixed(2)} kWh</span></div>`).join('')
+    <span class="u">−${Number(x.kwh_used).toFixed(2)} ${unit}</span></div>`).join('')
     : `<div class="none">${tr('noUsage')}</div>`;
 }
 
