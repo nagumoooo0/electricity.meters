@@ -190,6 +190,21 @@
   .rent-head{font-family:"Space Grotesk";font-size:13px;text-transform:uppercase;letter-spacing:.03em;color:var(--ink-soft);margin:16px 0 8px}
   .rent-hist{display:flex;flex-direction:column;gap:0;max-height:160px;overflow:auto}
   .rent-hist .rrow{display:flex;justify-content:space-between;font-size:13px;padding:7px 0;border-bottom:1px solid var(--line)}
+  .reqbadge{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#e5484d;color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+  .req{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:var(--surface-2,#f5f6f8)}
+  .req-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+  .req-who{font-weight:600;font-size:14px}
+  .req-sub{font-size:12px;color:var(--ink-soft);margin-top:2px}
+  .req-amt{font-family:"Space Grotesk";font-weight:700;font-size:16px;white-space:nowrap}
+  .req-proof{display:block;width:100%;max-height:220px;object-fit:contain;border-radius:10px;border:1px solid var(--line);margin:10px 0;background:#fff;cursor:zoom-in}
+  .req-proof.big{max-height:none;cursor:zoom-out}
+  .req-noproof{font-size:12.5px;color:var(--ink-soft);font-style:italic;margin:10px 0}
+  .req-note{font-size:13px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px}
+  .req-acts{display:flex;gap:8px}.req-acts .btn{flex:1;justify-content:center}
+  .req-done{display:flex;justify-content:space-between;align-items:center;font-size:13px;padding:7px 0;border-bottom:1px solid var(--line)}
+  .req-pill{font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;text-transform:capitalize}
+  .req-pill.approved{background:rgba(26,127,90,.12);color:#1a7f5a}
+  .req-pill.rejected{background:#fef2f2;color:#b91c1c}
   .modal .row .btn{flex:1;justify-content:center;padding:12px}
   .preview{background:#fff7ec;border:1px solid #fde4bf;border-radius:11px;padding:11px 13px;
     font-size:14px;margin-top:12px;color:#92400e}
@@ -247,6 +262,7 @@
     <div class="toolbar">
       <h2>Rooms</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn sm" style="position:relative" onclick="openRequests()">🔔 Requests<span id="reqBadge" class="reqbadge" style="display:none">0</span></button>
         <button class="btn sm" onclick="openInsights()">📊 Insights</button>
         <button class="btn sm" onclick="openTuyaSetup()">🔌 Connect device</button>
         <button class="btn sm" onclick="openPaymentSetup()">💳 Payment</button>
@@ -340,6 +356,7 @@ async function loadRooms(){
   try{
     const {rooms} = await api('GET','/api/owner/rooms');
     ROOMS = rooms; render();
+    refreshReqBadge();
   }catch(e){ toast(e.message); }
 }
 function render(){
@@ -699,6 +716,67 @@ async function checkout(roomId,name){
   }catch(e){ toast(e.message); }
 }
 
+/* ---------------- Payment requests (tenant proofs) ---------------- */
+let prevPending=null, reqPollStarted=false;
+async function refreshReqBadge(){
+  try{
+    const {pending}=await api('GET','/api/owner/payment-requests/count');
+    const b=document.getElementById('reqBadge');
+    if(b){ if(pending>0){ b.textContent=pending; b.style.display='inline-flex'; } else b.style.display='none'; }
+    if(prevPending!=null && pending>prevPending && 'Notification' in window && Notification.permission==='granted'){
+      const n=pending-prevPending;
+      try{ new Notification('GoElektrik Power', { body:`${n} new payment ${n>1?'proofs':'proof'} waiting for your review.` }); }catch{}
+    }
+    prevPending=pending;
+  }catch{}
+  startReqPolling();
+}
+function startReqPolling(){
+  if(reqPollStarted) return; reqPollStarted=true;
+  setInterval(refreshReqBadge, 30000); // check for new proofs every 30s
+}
+async function openRequests(){
+  if('Notification' in window && Notification.permission==='default'){ try{ Notification.requestPermission(); }catch{} }
+  openModal(`<h3>Payment requests</h3><p class="desc">Loading…</p>`);
+  let data;
+  try{ data=await api('GET','/api/owner/payment-requests'); }
+  catch(e){ openModal(`<h3>Payment requests</h3><p class="desc" style="color:var(--out)">${esc(e.message)}</p><div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`); return; }
+  const pend=data.requests.filter(r=>r.status==='pending');
+  const done=data.requests.filter(r=>r.status!=='pending').slice(0,8);
+  const kindLabel=r=> r.kind==='rent' ? 'Rent' : 'Electricity top-up';
+  const pendHTML = pend.length ? pend.map(r=>`
+    <div class="req">
+      <div class="req-top">
+        <div><div class="req-who">${esc(r.tenant_name||'Tenant')} · ${esc(r.room_name)}</div>
+        <div class="req-sub">${kindLabel(r)}${r.kwh!=null?` → ${r.kwh} ${esc(r.unit)}`:''}</div></div>
+        <div class="req-amt">${idr(r.amount)}</div>
+      </div>
+      ${r.proof?`<img src="${r.proof}" class="req-proof" onclick="this.classList.toggle('big')" title="Tap to enlarge" />`:'<div class="req-noproof">No photo attached</div>'}
+      ${r.note?`<div class="req-note">${esc(r.note)}</div>`:''}
+      <div class="req-acts">
+        <button class="btn sm primary" onclick="approveReq(${r.id})">Approve</button>
+        <button class="btn sm danger" onclick="rejectReq(${r.id})">Reject</button>
+      </div>
+    </div>`).join('') : `<div class="ins-ok">✓ No payments waiting for review.</div>`;
+  const doneHTML = done.length ? `<div class="ins-head">Recent</div>`+done.map(r=>`
+    <div class="req-done"><span>${esc(r.tenant_name||'')} · ${idr(r.amount)}</span>
+    <span class="req-pill ${r.status}">${r.status}</span></div>`).join('') : '';
+  openModal(`<h3>Payment requests</h3>
+    <p class="desc">Tenants' payment proofs. Approve to add their balance, or reject with a reason.</p>
+    ${pendHTML}
+    ${doneHTML}
+    <div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`);
+}
+async function approveReq(id){
+  try{ await api('POST','/api/owner/payment-requests/'+id+'/approve'); toast('Approved — balance added'); openRequests(); loadRooms(); refreshReqBadge(); }
+  catch(e){ toast(e.message); }
+}
+async function rejectReq(id){
+  const reason=prompt('Reason for rejecting (optional):')||'';
+  try{ await api('POST','/api/owner/payment-requests/'+id+'/reject',{reason}); toast('Rejected'); openRequests(); refreshReqBadge(); }
+  catch(e){ toast(e.message); }
+}
+
 /* ---------------- Insights (reports + smart alerts) ---------------- */
 async function openInsights(){
   openModal(`<h3>Insights</h3><p class="desc">Loading your report…</p>`);
@@ -726,15 +804,15 @@ async function openInsights(){
     <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
 }
 
-/* ---------------- Payment (QRIS) ---------------- */
+/* ---------------- Payment (QRIS + bank) ---------------- */
 let pendingQris=null, qrisRemoved=false;
 async function openPaymentSetup(){
   pendingQris=null; qrisRemoved=false;
-  let p={qris:null,payment_note:''};
+  let p={qris:null,payment_note:'',bank_name:'',bank_account_number:'',bank_account_name:''};
   try{ p=await api('GET','/api/owner/payment'); }catch{}
   openModal(`
     <h3>Payment setup</h3>
-    <p class="desc">Upload your QRIS so tenants can scan and pay you directly. The money goes to your account — it never passes through anyone else.</p>
+    <p class="desc">Give tenants a way to pay you directly — QRIS, bank transfer, or both. The money goes to your account; it never passes through anyone else.</p>
     <label>Your QRIS image</label>
     <div style="margin:6px 0">
       <img id="p_preview" src="${p.qris||''}" style="${p.qris?'':'display:none;'}max-width:180px;border-radius:12px;border:1px solid var(--line)" />
@@ -743,6 +821,11 @@ async function openPaymentSetup(){
       <input type="file" accept="image/*" id="p_file" onchange="loadQrisFile(event)" style="font-size:13px" />
       <button type="button" id="p_removeBtn" class="btn sm" style="${p.qris?'':'display:none'}" onclick="removeQris()">Remove photo</button>
     </div>
+    <div style="border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px"></div>
+    <label>Bank transfer (optional)</label>
+    <input id="p_bank" placeholder="Bank name — e.g. BCA, Mandiri, BRI" value="${esc(p.bank_name||'')}" />
+    <input id="p_acct" style="margin-top:8px" inputmode="numeric" placeholder="Account number" value="${esc(p.bank_account_number||'')}" />
+    <input id="p_acctname" style="margin-top:8px" placeholder="Account holder name" value="${esc(p.bank_account_name||'')}" />
     <label style="margin-top:14px">Note to tenants (optional)</label>
     <input id="p_note" placeholder="e.g. Setelah bayar, kirim bukti ke WA 08xx" value="${esc(p.payment_note||'')}" />
     <div class="row">
@@ -769,7 +852,12 @@ function removeQris(){
   toast('Photo will be removed when you save');
 }
 async function savePayment(){
-  const payload={ payment_note: document.getElementById('p_note').value };
+  const payload={
+    payment_note: document.getElementById('p_note').value,
+    bank_name: document.getElementById('p_bank').value.trim(),
+    bank_account_number: document.getElementById('p_acct').value.trim(),
+    bank_account_name: document.getElementById('p_acctname').value.trim(),
+  };
   if(qrisRemoved) payload.qris=null;
   else if(pendingQris) payload.qris=pendingQris;
   try{ await api('POST','/api/owner/payment',payload); closeModal(); toast('Payment info saved'); }
