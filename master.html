@@ -45,9 +45,20 @@
   .tuyaTag.on{background:rgba(52,211,153,.15);color:var(--ok)} .tuyaTag.off{background:rgba(255,255,255,.06);color:var(--muted)}
   .owner .acts{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
   .empty{background:var(--card);border:1px dashed var(--line);border-radius:var(--radius);padding:44px 24px;text-align:center;color:var(--muted)}
-  .bkrow{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 14px;margin-bottom:8px}
-  .bkname{font-size:13px;font-weight:600;word-break:break-all}
-  .bksub{font-size:12px;color:var(--muted);margin-top:2px}
+  .bk-card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .bk-top{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .bk-h{font-weight:600;font-size:14px}
+  .bk-sub{font-size:12.5px;color:var(--muted);margin-top:2px}
+  .bk-toggle{margin-top:12px;width:100%;background:none;border:1px solid var(--line);border-radius:9px;color:var(--muted);font:inherit;font-size:12.5px;padding:8px;cursor:pointer}
+  .bk-list{margin-top:8px;max-height:230px;overflow-y:auto}
+  .bk-item{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid var(--line)}
+  .bk-item:last-child{border-bottom:none}
+  .bk-when{font-size:13px;flex:1}
+  .bk-tag{font-size:10.5px;color:var(--muted);background:rgba(128,128,128,.14);border-radius:6px;padding:1px 6px;margin-left:8px}
+  .bk-meta{font-size:12px;color:var(--muted)}
+  .btn.xs{padding:5px 10px;font-size:12px}
+  .bk-note{font-size:12px;color:var(--muted);margin-top:10px}
+  .bk-empty{font-size:13px;color:var(--muted)}
   .warnbox{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.4);border-radius:12px;padding:13px 15px;font-size:13.5px;line-height:1.5;color:var(--text)}
   .warnbox ul{margin:8px 0 0 18px;padding:0;line-height:1.8}
   .rst-err{color:#f87171;font-size:13px;min-height:16px;margin-top:10px}
@@ -176,18 +187,43 @@ async function load(){
   try{ const {owners}=await api('GET','/api/super/owners'); render(owners); }catch(e){ toast(e.message); }
   loadBackups();
 }
+let BACKUPS_OPEN=false;
 async function loadBackups(){
   const el=$('#backups'); if(!el) return;
   try{
     const {backups,keep}=await api('GET','/api/super/backups');
-    if(!backups.length){ el.innerHTML=`<div style="font-size:13px;color:var(--muted)">No snapshots yet — the first is taken shortly after the server starts, then automatically every day.</div>`; return; }
-    el.innerHTML=backups.map(b=>`
-      <div class="bkrow">
-        <div><div class="bkname">${b.name}</div><div class="bksub">${new Date(b.at).toLocaleString()} · ${(b.size/1024).toFixed(0)} KB</div></div>
-        <button class="btn sm" onclick="downloadBackup('${b.name}')">Download</button>
-      </div>`).join('')+
-      `<div style="font-size:12px;color:var(--muted);margin-top:8px">Automatic daily snapshots, keeping the latest ${keep}. These sit on Railway — download one now and then to keep a copy on your own computer.</div>`;
+    if(!backups.length){ el.innerHTML=`<div class="bk-empty">No snapshots yet — the first is taken shortly after the server starts, then automatically every day.</div>`; return; }
+    const fmt=s=>new Date(s).toLocaleString([], {day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+    const sz=n=> n>=1048576 ? (n/1048576).toFixed(1)+' MB' : (n/1024).toFixed(0)+' KB';
+    const tag=n=>{ const m=(n||'').match(/-(startup|daily|manual|before-restore|before-reset)\.db$/); return m?m[1].replace('before-','before '):'backup'; };
+    const latest=backups[0];
+    const n=backups.length;
+    const rows=backups.map(b=>`
+      <div class="bk-item">
+        <div class="bk-when">${fmt(b.at)}<span class="bk-tag">${tag(b.name)}</span></div>
+        <div class="bk-meta">${sz(b.size)}</div>
+        <button class="btn xs" onclick="downloadBackup('${b.name}')">Download</button>
+      </div>`).join('');
+    el.innerHTML=`
+      <div class="bk-card">
+        <div class="bk-top">
+          <div>
+            <div class="bk-h">Latest backup</div>
+            <div class="bk-sub">${fmt(latest.at)} · ${sz(latest.size)}</div>
+          </div>
+          <button class="btn sm primary" onclick="downloadBackup('${latest.name}')">Download</button>
+        </div>
+        <button class="bk-toggle" id="bkToggle" onclick="toggleBackups()">${BACKUPS_OPEN?'Hide':'Show all'} ${n} snapshot${n>1?'s':''} ${BACKUPS_OPEN?'▲':'▾'}</button>
+        <div class="bk-list" id="bkList" style="display:${BACKUPS_OPEN?'block':'none'}">${rows}</div>
+      </div>
+      <div class="bk-note">Auto-saved daily (latest ${keep} kept). Download one now and then to keep a copy on your own computer.</div>`;
   }catch(e){ /* ignore */ }
+}
+function toggleBackups(){
+  BACKUPS_OPEN=!BACKUPS_OPEN;
+  const list=document.getElementById('bkList'), tog=document.getElementById('bkToggle');
+  if(list) list.style.display=BACKUPS_OPEN?'block':'none';
+  if(tog){ const n=list?list.children.length:0; tog.textContent=(BACKUPS_OPEN?'Hide ':'Show all ')+n+' snapshot'+(n>1?'s':'')+(BACKUPS_OPEN?' ▲':' ▾'); }
 }
 async function backupNow(){
   try{ await api('POST','/api/super/backups/now'); toast('Snapshot saved'); loadBackups(); }
