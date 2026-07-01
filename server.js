@@ -7,6 +7,7 @@ import "dotenv/config";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import db, { now, getSetting, setSetting, DB_PATH } from "./db.js";
 import {
   hash,
@@ -978,8 +979,14 @@ app.get("/api/super/backups/:name/download", requireSuper, (req, res) => {
 // Wipe all operational data so testing can start clean. Owner logins are KEPT.
 // A safety snapshot is taken first, so even this is recoverable.
 app.post("/api/super/reset-data", requireSuper, async (req, res) => {
-  if ((req.body?.confirm || "") !== "RESET")
-    return res.status(400).json({ error: "Type RESET to confirm" });
+  const { confirm, password } = req.body || {};
+  // 1) must type the confirm word
+  if (confirm !== "RESET") return res.status(400).json({ error: "Type RESET to confirm" });
+  // 2) must re-enter the super-admin password (checked on the server)
+  const su = db.prepare("SELECT pass_hash FROM owners WHERE id = ? AND is_super = 1").get(req.subjectId);
+  if (!su || !verify(String(password || ""), su.pass_hash))
+    return res.status(401).json({ error: "Wrong password — reset cancelled" });
+
   await makeBackup("before-reset");
   const tables = ["consumption_log", "transactions", "payment_requests", "rent_payments", "expenses", "tenants", "rooms"];
   const counts = {};
@@ -993,8 +1000,30 @@ app.post("/api/super/reset-data", requireSuper, async (req, res) => {
     try { db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('rooms','tenants','transactions','rent_payments','payment_requests','expenses','consumption_log')").run(); } catch {}
   });
   wipe();
-  console.log("[reset] operational data cleared by super-admin");
+  console.log("[reset] operational data cleared by super-admin (password confirmed)");
   res.json({ ok: true, cleared: counts });
+});
+
+// Restore from an uploaded backup .db file (drag-and-drop in the console).
+app.post("/api/super/restore", requireSuper, express.raw({ type: () => true, limit: "120mb" }), async (req, res) => {
+  const buf = req.body;
+  if (!buf || !buf.length) return res.status(400).json({ error: "No file received" });
+  // A real SQLite file starts with these 15 bytes.
+  if (buf.subarray(0, 15).toString("latin1") !== "SQLite format 3")
+    return res.status(400).json({ error: "That isn't a GoElektrik backup. Use a .db file from the Backups list." });
+  await makeBackup("before-restore"); // safety net first
+  const tmp = path.join(BACKUP_DIR, `_restore-${Date.now()}.db`);
+  try {
+    fs.writeFileSync(tmp, buf);
+    restoreFromDbFile(tmp);
+    console.log("[restore] data restored from uploaded backup");
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[restore] failed:", e.message);
+    res.status(500).json({ error: "Restore failed: " + e.message });
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
 });
 
 // Surface real errors to the app instead of a generic 500, so problems are legible.
@@ -1038,6 +1067,37 @@ async function makeBackup(reason = "auto") {
 function startBackups() {
   setTimeout(() => makeBackup("startup"), 15000);          // one soon after boot
   setInterval(() => makeBackup("daily"), 24 * 60 * 60 * 1000); // then every 24h
+}
+
+// Restore data from a backup .db file by copying its rows into the LIVE database.
+// We work through the live connection (no file swap, no restart). Sessions are NOT
+// restored, so the super-admin stays logged in. Only columns present in both the
+// backup and the current schema are copied, so older backups still work.
+function restoreFromDbFile(srcPath) {
+  const src = new Database(srcPath, { readonly: true, fileMustExist: true });
+  try {
+    const tables = ["owners", "settings", "rooms", "tenants", "transactions", "consumption_log", "rent_payments", "payment_requests", "expenses"];
+    const run = db.transaction(() => {
+      for (const t of tables) {
+        const exists = src.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(t);
+        if (!exists) continue;
+        const destCols = db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+        const srcCols = src.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+        const cols = destCols.filter((c) => srcCols.includes(c));
+        if (!cols.length) continue;
+        const quoted = cols.map((c) => `"${c}"`).join(",");
+        const rows = src.prepare(`SELECT ${quoted} FROM ${t}`).all();
+        db.prepare(`DELETE FROM ${t}`).run();
+        if (rows.length) {
+          const ins = db.prepare(`INSERT INTO ${t} (${quoted}) VALUES (${cols.map(() => "?").join(",")})`);
+          for (const r of rows) ins.run(...cols.map((c) => r[c]));
+        }
+      }
+    });
+    run();
+  } finally {
+    src.close();
+  }
 }
 
 app.listen(PORT, () => {
