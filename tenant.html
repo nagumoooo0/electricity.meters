@@ -135,6 +135,10 @@
   .tp-presets{display:flex;gap:8px;margin-bottom:10px}
   .tp-preset{flex:1;font:inherit;font-size:13px;font-weight:600;padding:9px 0;border:1px solid var(--line);border-radius:10px;background:var(--bg2);color:var(--text);cursor:pointer}
   .tp-preset:active{background:var(--energy);color:#231600;border-color:var(--energy)}
+  .days{font-size:14px;font-weight:600;color:var(--energy);margin-top:8px}
+  .t-row{display:flex;gap:8px;margin-top:12px}
+  .t-btn2{flex:1;font:inherit;font-size:13px;font-weight:600;padding:11px 8px;border:1px solid var(--line);border-radius:12px;background:none;color:var(--muted);cursor:pointer}
+  .t-btn2:active{background:var(--bg2)}
 </style>
 </head>
 <body>
@@ -177,11 +181,17 @@
       <div class="bal"><span class="num" id="balNum">0.00</span></div>
       <div class="bal-u"><span data-t="left">kWh tersisa</span></div>
       <div class="state" id="stateText">—</div>
+      <div class="days" id="daysLeft"></div>
     </div>
 
     <div class="alert" id="alert"></div>
 
     <button class="btn" style="width:100%;margin-top:8px" onclick="openTopUp()" data-t="topup">Isi Listrik</button>
+
+    <div class="t-row">
+      <button class="t-btn2" id="stmtBtn" onclick="openStatement()" data-t="statement">📄 Riwayat</button>
+      <button class="t-btn2" id="contactBtn" style="display:none" onclick="contactOwner()" data-t="contactOwner">💬 Hubungi pemilik</button>
+    </div>
 
     <div class="facts">
       <div class="fact"><div class="l" data-t="validUntil">Berlaku sampai</div><div class="v" id="untilVal">—</div></div>
@@ -225,7 +235,8 @@ const T={
     needAmount:"Masukkan jumlah yang dibayar",needProof:"Pilih foto bukti bayar",
     bankTransfer:"Transfer bank",bank:"Bank",acctNo:"No. rekening",acctName:"Atas nama",copy:"Salin",copied:"Tersalin",
     apprTitle:"Pembayaran disetujui ✓",apprBody:"Listrik Anda sudah ditambahkan.",
-    rejTitle:"Pembayaran ditolak",rejBody:"Silakan periksa dan kirim bukti lagi."},
+    rejTitle:"Pembayaran ditolak",rejBody:"Silakan periksa dan kirim bukti lagi.",
+    statement:"📄 Riwayat",contactOwner:"💬 Hubungi pemilik",topupsH:"Isi listrik",rentH:"Sewa",noneYet:"Belum ada"},
   en:{loginTitle:"My Electricity",loginSub:"Sign in to check your room's balance",username:"Username",code:"Access code",
     signin:"Sign in",signout:"Sign out",left:"kWh left",validUntil:"Valid until",price:"Price",
     enableNotif:"🔔 Enable alerts",notifOn:"🔔 Alerts on",recent:"Recent usage",
@@ -245,7 +256,8 @@ const T={
     needAmount:"Enter the amount you paid",needProof:"Choose a proof photo",
     bankTransfer:"Bank transfer",bank:"Bank",acctNo:"Account no.",acctName:"Account name",copy:"Copy",copied:"Copied",
     apprTitle:"Payment approved ✓",apprBody:"Your electricity has been added.",
-    rejTitle:"Payment rejected",rejBody:"Please check and send proof again."}
+    rejTitle:"Payment rejected",rejBody:"Please check and send proof again.",
+    statement:"📄 Statement",contactOwner:"💬 Contact owner",topupsH:"Top-ups",rentH:"Rent",noneYet:"Nothing yet"}
 };
 const tr=k=>T[LANG][k]||k;
 const escT=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -405,6 +417,10 @@ function paint(d){
   const balU=document.querySelector('.bal-u span'); if(balU) balU.textContent = unit + (LANG==='id'?' tersisa':' left');
   $('#untilVal').textContent=new Date(d.rental_end).toLocaleDateString(LANG==='id'?'id-ID':'en-GB',{day:'numeric',month:'short',year:'numeric'});
   $('#priceVal').textContent='Rp '+new Intl.NumberFormat('id-ID').format(d.price_per_kwh||0)+' / '+unit;
+  const dl=$('#daysLeft');
+  if(dl){ if(d.days_left!=null && d.status!=='out'){ dl.textContent='≈ '+d.days_left+' '+(LANG==='id'?'hari lagi':'days left'); dl.style.display='block'; } else dl.style.display='none'; }
+  window.OWNER_PHONE=d.owner_phone||''; window.MY_ROOM=d.room||''; window.MY_NAME=d.name||'';
+  const cb=$('#contactBtn'); if(cb) cb.style.display = d.owner_phone ? '' : 'none';
 
   const hero=$('#hero'), ring=$('#ring'), alertBox=$('#alert');
   hero.className='hero s-'+d.status;
@@ -439,6 +455,29 @@ async function enableNotif(){
 }
 
 /* boot */
+function contactOwner(){
+  const phone=(window.OWNER_PHONE||'').replace(/[^0-9]/g,'');
+  if(!phone) return;
+  const msg=encodeURIComponent(`Halo, saya ${window.MY_NAME||''} (kamar ${window.MY_ROOM||''}).`);
+  window.open(`https://wa.me/${phone}?text=${msg}`,'_blank');
+}
+async function openStatement(){
+  const ov=document.getElementById('tOverlay'), m=document.getElementById('tModal');
+  m.innerHTML=`<div style="text-align:center;color:var(--muted);padding:24px">…</div>`;
+  ov.classList.add('show');
+  try{
+    const d=await api('GET','/api/tenant/statement');
+    const unit=d.unit||'kWh';
+    const fmt=n=>'Rp '+new Intl.NumberFormat('id-ID').format(n||0);
+    const dt=s=>new Date(s).toLocaleDateString(LANG==='id'?'id-ID':'en-GB',{day:'numeric',month:'short',year:'numeric'});
+    const tops=(d.topups||[]).length? d.topups.map(t=>`<div class="tp-req"><span>${dt(t.created_at)} · +${Number(t.kwh_amount).toFixed(1)} ${unit}</span><span>${t.idr_amount?fmt(t.idr_amount):'—'}</span></div>`).join('') : `<div class="none" style="padding:8px 0;color:var(--muted);font-size:13px">${tr('noneYet')}</div>`;
+    const rents=(d.rent||[]).length? d.rent.map(r=>`<div class="tp-req"><span>${escT(r.period)} · ${dt(r.paid_at)}</span><span>${fmt(r.amount)}</span></div>`).join('') : '';
+    m.innerHTML=`<h3>${tr('statement')}</h3>
+      <div class="tp-head">${tr('topupsH')}</div>${tops}
+      ${rents?`<div class="tp-head" style="margin-top:14px">${tr('rentH')}</div>${rents}`:''}
+      <button class="notif" style="margin-top:14px" onclick="closeTopUp()">${tr('close')}</button>`;
+  }catch(e){ m.innerHTML=`<h3>${tr('statement')}</h3><p style="color:var(--out);font-size:14px">${escT(e.message)}</p><button class="notif" style="margin-top:8px" onclick="closeTopUp()">${tr('close')}</button>`; }
+}
 let deferredPrompt=null;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;const b=document.getElementById('installBtn');if(b)b.style.display='block';});
 async function doInstall(){ if(!deferredPrompt)return; deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt=null; const b=document.getElementById('installBtn'); if(b)b.style.display='none'; }
@@ -446,6 +485,15 @@ async function doInstall(){ if(!deferredPrompt)return; deferredPrompt.prompt(); 
   applyLang();
   $('#u').addEventListener('keydown',e=>{if(e.key==='Enter')$('#c').focus();});
   $('#c').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
+  // Magic link: /tenant?u=USER&c=CODE → log in with no typing.
+  const params=new URLSearchParams(location.search);
+  const lu=params.get('u'), lc=params.get('c');
+  if(lu && lc && !TOKEN){
+    $('#u').value=lu; $('#c').value=lc;
+    history.replaceState(null,'',location.pathname); // clean the URL afterwards
+    doLogin();
+    return;
+  }
   if(TOKEN) enterHome().catch(()=>logout());
 })();
 </script>
