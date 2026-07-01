@@ -23,7 +23,17 @@ app.use(express.json({ limit: "6mb" })); // allow uploaded QRIS images
 app.get("/", (_req, res) => res.sendFile("index.html", { root: "." }));
 
 const requireOwner = requireRole("owner");
-const requireTenant = requireRole("tenant");
+const requireTenantSession = requireRole("tenant");
+// A tenant may only reach their app while their rental is active. Once the host
+// checks them out (status !== 'active'), every tenant endpoint returns 401 — which
+// logs them out of the app. The room and all its history stay with the host.
+const requireTenant = (req, res, next) => {
+  requireTenantSession(req, res, () => {
+    const t = db.prepare("SELECT status FROM tenants WHERE id = ?").get(req.subjectId);
+    if (!t || t.status !== "active") return res.status(401).json({ error: "This rental has ended" });
+    next();
+  });
+};
 const requireSuper = requireRole("super");
 
 // fetch a room ONLY if it belongs to this owner (data isolation)
