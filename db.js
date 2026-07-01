@@ -95,6 +95,15 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   decided_at    TEXT
 );
 
+CREATE TABLE IF NOT EXISTS expenses (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id    INTEGER,
+  label       TEXT NOT NULL,           -- e.g. "PLN bill", "AC repair"
+  amount      REAL NOT NULL,           -- IDR
+  category    TEXT,                    -- optional grouping
+  created_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token       TEXT PRIMARY KEY,
   role        TEXT NOT NULL,        -- owner | tenant
@@ -133,6 +142,11 @@ addColumn("owners", "payment_note TEXT");        // owner's top-up instructions 
 addColumn("owners", "bank_name TEXT");           // e.g. BCA, Mandiri
 addColumn("owners", "bank_account_number TEXT"); // account number for transfers
 addColumn("owners", "bank_account_name TEXT");   // account holder name
+addColumn("owners", "phone TEXT");                // owner WhatsApp/phone for tenant contact
+addColumn("owners", "cost_per_kwh REAL");         // what the owner pays PLN, for profit calc
+addColumn("tenants", "deposit REAL");             // security deposit held
+addColumn("rooms", "device_online INTEGER");      // 1/0 last-known device reachability
+addColumn("rooms", "device_seen_at TEXT");        // when the device last responded
 
 // Backfill: hand any unassigned rooms to the first real owner, and move the old
 // global Tuya keys onto that owner so the existing device keeps working.
