@@ -70,6 +70,17 @@
   .stat .v{font-family:"Space Grotesk";font-weight:700;font-size:22px;line-height:1}
   .stat .l{font-size:11px;color:var(--ink-soft);margin-top:4px;text-transform:uppercase;letter-spacing:.04em}
   .stat.alert .v{color:var(--out)}
+  .attn{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .attn-chip{font-size:13px;font-weight:600;padding:8px 13px;border-radius:999px;border:1px solid var(--line);background:var(--card);display:inline-flex;align-items:center;gap:6px}
+  .attn-chip.proofs{background:#fff4e6;border-color:#ffd8a8;color:#b45309;cursor:pointer}
+  .attn-chip.out{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+  .attn-chip.low{background:#fff7ed;border-color:#fed7aa;color:#b45309}
+  .attn-chip.rent{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+  .attn-chip.ok{background:rgba(26,127,90,.08);border-color:rgba(26,127,90,.25);color:#1a7f5a}
+  .room-search{width:100%;font:inherit;font-size:15px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);margin-bottom:14px}
+  .setup{text-align:left;margin:10px 0 16px;padding-left:20px;color:var(--ink-soft);font-size:14px;line-height:1.9}
+  .setup li{margin-bottom:2px}
+  .btn.sm{min-height:38px}
 
   .toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
   .toolbar h2{font-family:"Space Grotesk";font-size:15px;margin:0;letter-spacing:.02em;color:var(--ink-soft);text-transform:uppercase}
@@ -111,6 +122,7 @@
   .room .name{font-family:"Space Grotesk";font-weight:600;font-size:17px;margin:0}
   .pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
   .pill.on{background:#dcfce7;color:#047857} .pill.off{background:#eef1f4;color:var(--off)}
+  .pill.offline{background:#fef2f2;color:#b91c1c;margin-left:6px}
 
   .balance{margin:12px 0 4px}
   .balance .v{font-family:"Space Grotesk";font-weight:700;font-size:34px;line-height:1}
@@ -179,6 +191,10 @@
   .ins-alert{display:flex;align-items:flex-start;gap:9px;font-size:13.5px;color:var(--ink);background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
   .ins-alert .d{width:9px;height:9px;border-radius:50%;margin-top:4px;flex:none}
   .ins-ok{font-size:13.5px;color:#1a7f5a;background:rgba(26,127,90,.08);border:1px solid rgba(26,127,90,.25);border-radius:10px;padding:11px 13px}
+  .ins-note{font-size:13px;color:var(--ink-soft);background:var(--surface-2,#f5f6f8);border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin-bottom:18px}
+  .refund{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-top:4px}
+  .refund .rrow{display:flex;justify-content:space-between;padding:6px 0;font-size:14px}
+  .refund .rrow.total{border-top:1px solid var(--line);margin-top:4px;padding-top:10px;font-weight:700}
   .rentchip{font-size:10.5px;padding:2px 7px;border-radius:999px;margin-left:6px;font-weight:600;white-space:nowrap}
   .rentchip.ok{background:rgba(26,127,90,.12);color:#1a7f5a}
   .rentchip.bad{background:#fef2f2;color:#b91c1c}
@@ -284,6 +300,8 @@ const $ = (s,el=document)=>el.querySelector(s);
 let TOKEN = (()=>{ try{return localStorage.getItem('ge_token')||''}catch{return ''} })();
 let SETUP_MODE = false;
 let ROOMS = [];
+let SEARCH = '';
+let PENDING_REQ = 0;
 
 function saveToken(t){ TOKEN=t; try{localStorage.setItem('ge_token',t)}catch{} }
 function clearToken(){ TOKEN=''; try{localStorage.removeItem('ge_token')}catch{} }
@@ -359,23 +377,43 @@ async function loadRooms(){
     refreshReqBadge();
   }catch(e){ toast(e.message); }
 }
+function updateSummary(){
+  const total=ROOMS.length;
+  if(!total){ $('#summary').innerHTML=''; return; }
+  const out=ROOMS.filter(r=>r.status==='out').length;
+  const low=ROOMS.filter(r=>r.status==='low').length;
+  const overdue=ROOMS.filter(r=>r.rent&&r.rent.state==='overdue').length;
+  const chips=[];
+  if(PENDING_REQ>0) chips.push(`<button class="attn-chip proofs" onclick="openRequests()">🔔 ${PENDING_REQ} proof${PENDING_REQ>1?'s':''} to review</button>`);
+  if(out>0) chips.push(`<span class="attn-chip out">${out} out of power</span>`);
+  if(low>0) chips.push(`<span class="attn-chip low">${low} running low</span>`);
+  if(overdue>0) chips.push(`<span class="attn-chip rent">${overdue} rent overdue</span>`);
+  $('#summary').innerHTML = chips.length
+    ? `<div class="attn">${chips.join('')}</div>`
+    : `<div class="attn"><span class="attn-chip ok">✓ All good — ${total} room${total>1?'s':''}, nothing needs attention</span></div>`;
+}
 function render(){
-  // summary
-  const total=ROOMS.length, out=ROOMS.filter(r=>r.status==='out').length, low=ROOMS.filter(r=>r.status==='low').length;
-  $('#summary').innerHTML = total ? `
-    <div class="stat"><div class="v num">${total}</div><div class="l">Rooms</div></div>
-    <div class="stat${low?' ':''}"><div class="v num" style="color:${low?'var(--low)':'inherit'}">${low}</div><div class="l">Running low</div></div>
-    <div class="stat${out?' alert':''}"><div class="v num">${out}</div><div class="l">Out of power</div></div>` : '';
-
+  updateSummary();
   const wrap=$('#rooms');
-  if(!total){
-    wrap.innerHTML = `<div class="empty"><h3>No rooms yet</h3>
-      <p>Add your first room and link its Tuya breaker to start tracking electricity.</p>
-      <button class="btn primary" style="margin-top:14px" onclick="openRoomForm()">+ Add room</button></div>`;
+  if(!ROOMS.length){
+    wrap.innerHTML = `<div class="empty"><h3>Welcome — let's set up your building</h3>
+      <ol class="setup">
+        <li>Connect your Tuya account — tap <b>🔌 Connect device</b></li>
+        <li>Add your QRIS or bank number — tap <b>💳 Payment</b></li>
+        <li>Add your first room — tap <b>+ Add room</b></li>
+      </ol>
+      <button class="btn primary" style="margin-top:4px" onclick="openRoomForm()">+ Add room</button></div>`;
     return;
   }
-  wrap.innerHTML = ROOMS.map(roomCard).join('');
+  const q=SEARCH.trim().toLowerCase();
+  let list=ROOMS.filter(r=>!q || r.name.toLowerCase().includes(q) || (r.tenant&&r.tenant.name.toLowerCase().includes(q)));
+  const pri=r=> r.status==='out'?0 : r.status==='low'?1 : (r.rent&&r.rent.state==='overdue')?2 : 3;
+  list=list.slice().sort((a,b)=>pri(a)-pri(b));
+  const searchBox = ROOMS.length>6 ? `<input class="room-search" id="roomSearch" placeholder="Search rooms or tenants…" value="${esc(SEARCH)}" oninput="onSearch(this.value)" />` : '';
+  wrap.innerHTML = searchBox + (list.length ? list.map(roomCard).join('') : `<div class="empty"><p>No rooms match “${esc(SEARCH)}”.</p></div>`);
+  if(searchBox){ const s=document.getElementById('roomSearch'); if(s){ s.focus(); s.setSelectionRange(s.value.length,s.value.length); } }
 }
+function onSearch(v){ SEARCH=v; render(); }
 function statusText(r){
   if(r.status==='out') return `<b>Out of power</b> — relay off`;
   if(r.status==='low') return `Running low`;
@@ -399,6 +437,7 @@ function roomCard(r){
     : `<div class="tenant"><span class="none">No tenant assigned</span></div>`;
   const tenantActions = t
     ? `<button class="btn sm ghost" onclick="openRent(${t.id})">Rent</button>
+       <button class="btn sm ghost" onclick="resendLogin(${t.id},'${esc(t.name)}')">Login</button>
        <button class="btn sm ghost" onclick="openExtend(${t.id},'${esc(t.name)}')">Extend</button>
        <button class="btn sm ghost" onclick="checkout(${r.id},'${esc(t.name)}')">Check out</button>`
     : `<button class="btn sm ghost" onclick="openAddTenant(${r.id})">Add tenant</button>`;
@@ -409,6 +448,7 @@ function roomCard(r){
       <div class="top">
         <h3 class="name">${u.icon||'⚡'} ${esc(r.name)}</h3>
         <span class="pill ${r.is_on?'on':'off'}">${r.is_on?onWord:offWord}</span>
+        ${r.tuya_device_id&&r.device_online===0?`<span class="pill offline" title="Device not responding">⚠ Offline</span>`:''}
       </div>
       <div class="balance"><span class="v num">${kwh(r.balance_kwh)}</span><span class="u">${esc(unit)} left</span></div>
       <div class="statusline">${statusText(r)} · ${idr(r.price_per_kwh)}/${esc(unit)}</div>
@@ -515,6 +555,8 @@ function openAddTenant(roomId){
     <input id="m_rent" type="number" inputmode="numeric" placeholder="e.g. 750000" />
     <label>Rent due day of month <span class="hint">(1–28)</span></label>
     <input id="m_dueday" type="number" inputmode="numeric" value="1" min="1" max="28" />
+    <label>Security deposit (Rp) <span class="hint">optional — refunded at checkout minus any dues</span></label>
+    <input id="m_deposit" type="number" inputmode="numeric" placeholder="e.g. 500000" />
     <div class="row">
       <button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn primary" onclick="submitTenant(${roomId})">Create login</button>
@@ -524,23 +566,35 @@ async function submitTenant(roomId){
   const name=$('#m_name').value.trim(), months=$('#m_months').value;
   const rent_amount=Number($('#m_rent').value||0)||null;
   const rent_due_day=Number($('#m_dueday').value||0)||null;
+  const deposit=Number($('#m_deposit').value||0)||null;
   if(!name){ toast('Enter a name'); return; }
   try{
-    const r=await api('POST','/api/owner/tenants',{room_id:roomId,name,months,rent_amount,rent_due_day});
-    const wa = encodeURIComponent(
-      `Halo ${name}! Ini akun listrik kamar Anda di GoElektrik Power.\n\nUsername: ${r.username}\nKode: ${r.code}\n\nLogin untuk cek sisa listrik kapan saja. Top up lewat saya ya. Terima kasih!`);
-    openModal(`
-      <h3>Login created</h3>
-      <p class="desc">Give these to ${esc(name)}. The code is shown only once — copy it now.</p>
-      <div class="cred">
-        <div class="k">Username</div>
-        <div class="val">${esc(r.username)} <button class="copy" onclick="copyText('${esc(r.username)}')">Copy</button></div>
-        <div class="k">Access code</div>
-        <div class="val">${esc(r.code)} <button class="copy" onclick="copyText('${esc(r.code)}')">Copy</button></div>
-      </div>
-      <a class="btn primary" style="width:100%;justify-content:center" href="https://wa.me/?text=${wa}" target="_blank" rel="noopener">Send on WhatsApp</a>
-      <button class="btn ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="closeModal();loadRooms()">Done</button>`);
+    const r=await api('POST','/api/owner/tenants',{room_id:roomId,name,months,rent_amount,rent_due_day,deposit});
+    loginShareModal(name, r.username, r.code, true);
   }catch(e){ toast(e.message); }
+}
+function loginLink(username, code){ return `${location.origin}/tenant?u=${encodeURIComponent(username)}&c=${encodeURIComponent(code)}`; }
+function loginShareModal(name, username, code, isNew){
+  const link=loginLink(username, code);
+  const wa=encodeURIComponent(`Halo ${name}! Ini akun listrik kamar Anda di GoElektrik Power.\n\nCukup ketuk link ini untuk masuk (tanpa ketik apa-apa):\n${link}\n\n(Atau login manual — Username: ${username}, Kode: ${code})\n\nCek sisa listrik & top up kapan saja. Terima kasih!`);
+  openModal(`
+    <h3>${isNew?'Login created':'New login'} for ${esc(name)}</h3>
+    <p class="desc">Send this on WhatsApp — ${esc(name)} just taps the link to open their app, no typing needed. The code is shown once, so send it now.</p>
+    <div class="cred">
+      <div class="k">Tap-to-open link</div>
+      <div class="val" style="word-break:break-all;font-size:12px">${esc(link)} <button class="copy" onclick="copyText('${esc(link)}')">Copy</button></div>
+      <div class="k">Username</div>
+      <div class="val">${esc(username)} <button class="copy" onclick="copyText('${esc(username)}')">Copy</button></div>
+      <div class="k">Access code</div>
+      <div class="val">${esc(code)} <button class="copy" onclick="copyText('${esc(code)}')">Copy</button></div>
+    </div>
+    <a class="btn primary" style="width:100%;justify-content:center" href="https://wa.me/?text=${wa}" target="_blank" rel="noopener">Send on WhatsApp</a>
+    <button class="btn ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="closeModal();loadRooms()">Done</button>`);
+}
+async function resendLogin(tenantId, name){
+  if(!confirm(`Make a new login link for ${name}? Their old code will stop working.`)) return;
+  try{ const r=await api('POST','/api/owner/tenants/'+tenantId+'/reset-code'); loginShareModal(name, r.username, r.code, false); }
+  catch(e){ toast(e.message); }
 }
 
 /* ---- rent ---- */
@@ -571,6 +625,8 @@ async function openRent(tenantId){
     <input id="rt_amt" type="number" inputmode="numeric" value="${d.rent_amount||''}" placeholder="e.g. 750000" />
     <label>Due day of month <span class="hint">(1–28)</span></label>
     <input id="rt_day" type="number" min="1" max="28" value="${d.rent_due_day||1}" />
+    <label>Security deposit held (Rp) <span class="hint">shown at checkout for the refund</span></label>
+    <input id="rt_dep" type="number" inputmode="numeric" value="${d.deposit||''}" placeholder="e.g. 500000" />
     <button class="btn" style="width:100%;justify-content:center;margin-top:10px" onclick="saveRentTerms(${tenantId})">Save rent terms</button>
     <div style="border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px">
       <label>Record a payment — amount (Rp)</label>
@@ -586,7 +642,8 @@ async function openRent(tenantId){
 async function saveRentTerms(id){
   const rent_amount=Number($('#rt_amt').value||0)||null;
   const rent_due_day=Number($('#rt_day').value||0)||null;
-  try{ await api('PATCH','/api/owner/tenants/'+id+'/rent',{rent_amount,rent_due_day}); toast('Rent terms saved'); openRent(id); loadRooms(); }
+  const deposit=Number($('#rt_dep').value||0)||null;
+  try{ await api('PATCH','/api/owner/tenants/'+id+'/rent',{rent_amount,rent_due_day,deposit}); toast('Rent terms saved'); openRent(id); loadRooms(); }
   catch(e){ toast(e.message); }
 }
 async function recordRent(id){
@@ -705,14 +762,32 @@ async function submitRoom(id){
   }catch(e){ toast(e.message); }
 }
 async function deleteRoom(id,name){
-  if(!confirm(`Delete ${name}? This removes the room and its tenant.`)) return;
-  try{ await api('DELETE',`/api/owner/rooms/${id}`); toast('Room deleted'); loadRooms(); }
+  const r=roomById(id);
+  const bits=[];
+  if(r&&r.tenant) bits.push(`its tenant ${r.tenant.name}`);
+  if(r&&r.balance_kwh>0) bits.push(`${kwh(r.balance_kwh)} ${unitOf(r)} of balance`);
+  const extra=bits.length?`\n\nThis will also delete ${bits.join(' and ')}.`:'';
+  if(!confirm(`Delete ${name}?${extra}\n\nThis can't be undone.`)) return;
+  try{ await api('DELETE',`/api/owner/rooms/${id}`); toast(`${name} deleted`); loadRooms(); }
   catch(e){ toast(e.message); }
 }
 async function checkout(roomId,name){
   if(!confirm(`Check out ${name}?\n\nThis cuts the power, sets the balance to 0 (any leftover kWh counts as your revenue), and frees the room for the next tenant. This can't be undone.`)) return;
   try{ const r=await api('POST',`/api/owner/rooms/${roomId}/checkout`);
-    toast(r.burnt_kwh>0?`Checked out · ${kwh(r.burnt_kwh)} kWh kept`:'Checked out'); loadRooms();
+    loadRooms();
+    if(r.deposit){
+      openModal(`<h3>Checked out — ${esc(name)}</h3>
+        <p class="desc">Deposit refund suggestion:</p>
+        <div class="refund">
+          <div class="rrow"><span>Deposit held</span><span class="num">${idr(r.deposit)}</span></div>
+          ${r.unpaid_rent>0?`<div class="rrow"><span>Unpaid rent this month</span><span class="num" style="color:var(--out)">− ${idr(r.unpaid_rent)}</span></div>`:''}
+          <div class="rrow total"><span>Suggested refund</span><span class="num">${idr(r.suggested_refund)}</span></div>
+        </div>
+        ${r.burnt_kwh>0?`<p class="hint" style="margin-top:10px">${kwh(r.burnt_kwh)} kWh leftover was kept as your revenue.</p>`:''}
+        <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
+    } else {
+      toast(r.burnt_kwh>0?`Checked out · ${kwh(r.burnt_kwh)} kWh kept`:'Checked out');
+    }
   }catch(e){ toast(e.message); }
 }
 
@@ -727,7 +802,8 @@ async function refreshReqBadge(){
       const n=pending-prevPending;
       try{ new Notification('GoElektrik Power', { body:`${n} new payment ${n>1?'proofs':'proof'} waiting for your review.` }); }catch{}
     }
-    prevPending=pending;
+    prevPending=pending; PENDING_REQ=pending;
+    if(typeof updateSummary==='function') updateSummary();
   }catch{}
   startReqPolling();
 }
@@ -786,10 +862,19 @@ async function openInsights(){
   const s=data.summary;
   const occ = s.rooms_total ? Math.round(s.rooms_occupied/s.rooms_total*100) : 0;
   const stat=(v,l)=>`<div class="ins-stat"><div class="v num">${v}</div><div class="l">${l}</div></div>`;
-  const badge={out:'#e5484d',rent:'#b91c1c',soon:'#f5a623',low:'#f5a623',spike:'#d6409f',expire:'#3b82f6'};
+  const badge={out:'#e5484d',offline:'#dc2626',rent:'#b91c1c',soon:'#f5a623',low:'#f5a623',spike:'#d6409f',expire:'#3b82f6'};
   const alertsHTML = data.alerts.length
     ? data.alerts.map(a=>`<div class="ins-alert"><span class="d" style="background:${badge[a.level]||'#888'}"></span><span>${esc(a.msg)}</span></div>`).join('')
     : `<div class="ins-ok">✓ All good — no alerts right now.</div>`;
+  const profitHTML = s.has_cost ? `
+    <div class="ins-head">Profit this month</div>
+    <div class="ins-grid">
+      ${stat(idr(s.electricity_profit), 'Electricity profit (after PLN cost)')}
+      ${stat(idr(s.expenses_month||0), 'Other expenses')}
+      ${stat(idr(s.net_profit), 'Net profit — all in')}
+      ${stat((s.rooms_vacant||0)+'', 'Vacant rooms')}
+    </div>`
+    : `<div class="ins-note">💡 Add your PLN cost per kWh in <b>💳 Payment</b> to see real <b>profit</b>, not just revenue. You currently have ${(s.rooms_vacant||0)} vacant room(s).</div>`;
   openModal(`
     <h3>Insights</h3>
     <p class="desc">This month's money and any rooms or tenants that need attention. Predictions learn from each room's real usage.</p>
@@ -799,16 +884,65 @@ async function openInsights(){
       ${stat(s.rooms_occupied+'/'+s.rooms_total, 'Rooms occupied ('+occ+'%)')}
       ${stat(kwh(s.kwh_used_month)+' kWh', 'Electricity used')}
     </div>
+    ${profitHTML}
     <div class="ins-head">Alerts</div>
     <div class="ins-alerts">${alertsHTML}</div>
+    <div class="row" style="gap:8px;margin-top:14px">
+      <button class="btn ghost" onclick="openExpenses()">Expenses</button>
+      <button class="btn ghost" onclick="downloadBackup()">Download backup</button>
+    </div>
     <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
+}
+
+/* ---------------- Expenses + backup ---------------- */
+async function openExpenses(){
+  openModal(`<h3>Expenses</h3><p class="desc">Loading…</p>`);
+  let d;
+  try{ d=await api('GET','/api/owner/expenses'); }
+  catch(e){ openModal(`<h3>Expenses</h3><p class="desc" style="color:var(--out)">${esc(e.message)}</p><div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`); return; }
+  const list=(d.expenses||[]).length
+    ? d.expenses.map(x=>`<div class="rrow"><span>${new Date(x.created_at).toLocaleDateString('id-ID',{day:'numeric',month:'short'})} · ${esc(x.label)}</span><span class="num">${idr(x.amount)} <button class="copy" style="margin-left:6px" onclick="delExpense(${x.id})">✕</button></span></div>`).join('')
+    : `<div class="hint" style="padding:6px 0">No expenses logged yet.</div>`;
+  openModal(`
+    <h3>Expenses</h3>
+    <p class="desc">Log building costs (PLN bill, repairs, wifi…) so Insights shows your true net profit. This month: <b>${idr(d.month_total||0)}</b>.</p>
+    <label>What was it for?</label>
+    <input id="ex_label" placeholder="e.g. PLN bill, AC repair" />
+    <label>Amount (Rp)</label>
+    <input id="ex_amt" type="number" inputmode="numeric" placeholder="e.g. 350000" />
+    <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" onclick="addExpense()">Add expense</button>
+    <div class="rent-head">Recent</div>
+    <div class="rent-hist">${list}</div>
+    <div class="row"><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
+}
+async function addExpense(){
+  const label=$('#ex_label').value.trim();
+  const amount=Number($('#ex_amt').value||0);
+  if(!label||amount<=0){ toast('Enter a label and amount'); return; }
+  try{ await api('POST','/api/owner/expenses',{label,amount}); toast('Expense added'); openExpenses(); }
+  catch(e){ toast(e.message); }
+}
+async function delExpense(id){
+  try{ await api('DELETE','/api/owner/expenses/'+id); openExpenses(); }
+  catch(e){ toast(e.message); }
+}
+async function downloadBackup(){
+  try{
+    const d=await api('GET','/api/owner/backup');
+    const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download=`goelektrik-backup-${new Date().toISOString().slice(0,10)}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    toast('Backup downloaded');
+  }catch(e){ toast(e.message); }
 }
 
 /* ---------------- Payment (QRIS + bank) ---------------- */
 let pendingQris=null, qrisRemoved=false;
 async function openPaymentSetup(){
   pendingQris=null; qrisRemoved=false;
-  let p={qris:null,payment_note:'',bank_name:'',bank_account_number:'',bank_account_name:''};
+  let p={qris:null,payment_note:'',bank_name:'',bank_account_number:'',bank_account_name:'',phone:'',cost_per_kwh:''};
   try{ p=await api('GET','/api/owner/payment'); }catch{}
   openModal(`
     <h3>Payment setup</h3>
@@ -826,6 +960,11 @@ async function openPaymentSetup(){
     <input id="p_bank" placeholder="Bank name — e.g. BCA, Mandiri, BRI" value="${esc(p.bank_name||'')}" />
     <input id="p_acct" style="margin-top:8px" inputmode="numeric" placeholder="Account number" value="${esc(p.bank_account_number||'')}" />
     <input id="p_acctname" style="margin-top:8px" placeholder="Account holder name" value="${esc(p.bank_account_name||'')}" />
+    <label style="margin-top:14px">Your WhatsApp number <span class="hint">(so tenants can contact you — e.g. 6281234567890)</span></label>
+    <input id="p_phone" inputmode="tel" placeholder="628xxxxxxxxxx" value="${esc(p.phone||'')}" />
+    <div style="border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px"></div>
+    <label>Your PLN electricity cost <span class="hint">(Rp per kWh — used to show your profit; optional)</span></label>
+    <input id="p_cost" inputmode="numeric" placeholder="e.g. 1500" value="${esc(p.cost_per_kwh||'')}" />
     <label style="margin-top:14px">Note to tenants (optional)</label>
     <input id="p_note" placeholder="e.g. Setelah bayar, kirim bukti ke WA 08xx" value="${esc(p.payment_note||'')}" />
     <div class="row">
@@ -857,6 +996,8 @@ async function savePayment(){
     bank_name: document.getElementById('p_bank').value.trim(),
     bank_account_number: document.getElementById('p_acct').value.trim(),
     bank_account_name: document.getElementById('p_acctname').value.trim(),
+    phone: document.getElementById('p_phone').value.trim(),
+    cost_per_kwh: document.getElementById('p_cost').value.trim(),
   };
   if(qrisRemoved) payload.qris=null;
   else if(pendingQris) payload.qris=pendingQris;
