@@ -172,6 +172,7 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       days_left: dleft === null ? null : Number(dleft.toFixed(1)),
       utility: r.utility || "electricity",
       unit: r.unit || "kWh",
+      device_online: r.tuya_device_id ? (r.device_online === null || r.device_online === undefined ? 1 : r.device_online) : 1,
       tenant: tenant || null,
       rent: tenant ? rentStatus(tenant) : null,
     };
@@ -198,6 +199,12 @@ app.get("/api/owner/insights", requireOwner, (req, res) => {
   const rent_collected_month = db.prepare(
     `SELECT COALESCE(SUM(amount),0) v FROM rent_payments WHERE owner_id=? AND period=?`)
     .get(oid, currentPeriod()).v;
+  const expenses_month = db.prepare(
+    `SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE owner_id=? AND created_at>=?`).get(oid, startMonth).v;
+  const cost_per_kwh = db.prepare("SELECT cost_per_kwh FROM owners WHERE id=?").get(oid)?.cost_per_kwh || 0;
+  const electricity_cost = kwh_delivered_month * cost_per_kwh;
+  const electricity_profit = revenue_month - electricity_cost;
+  const net_profit = revenue_month + rent_collected_month - electricity_cost - expenses_month;
 
   const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id=? ORDER BY id").all(oid);
   let occupied = 0, out = 0;
@@ -208,6 +215,12 @@ app.get("/api/owner/insights", requireOwner, (req, res) => {
     if (tenant) occupied++;
     if (r.status === "out") { out++; alerts.push({ level: "out", room: r.name, msg: `${r.name} is out of electricity` }); }
     else if (r.status === "low") alerts.push({ level: "low", room: r.name, msg: `${r.name} is running low` });
+
+    // device offline (configured but not responding)
+    if (r.tuya_device_id && r.device_online === 0) {
+      const since = r.device_seen_at ? ` (last seen ${new Date(r.device_seen_at).toLocaleString()})` : "";
+      alerts.push({ level: "offline", room: r.name, msg: `${r.name}'s device is offline${since} — check power or tampering` });
+    }
 
     const usage = roomUsage(r.id);
     const dleft = predictDaysLeft(r.balance_kwh, usage.avgDaily);
@@ -229,22 +242,63 @@ app.get("/api/owner/insights", requireOwner, (req, res) => {
       alerts.push({ level: "rent", room: r.name, msg: `${tenant.name} — rent overdue ${rent.overdue_days} day(s) (${r.name})` });
   }
 
-  const order = { out: 0, rent: 1, soon: 2, low: 3, spike: 4, expire: 5 };
+  const order = { out: 0, offline: 1, rent: 2, soon: 3, low: 4, spike: 5, expire: 6 };
   alerts.sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9));
 
   res.json({
     summary: {
       revenue_month: Math.round(revenue_month),
       rent_collected_month: Math.round(rent_collected_month),
+      expenses_month: Math.round(expenses_month),
+      electricity_profit: Math.round(electricity_profit),
+      net_profit: Math.round(net_profit),
+      has_cost: cost_per_kwh > 0,
       kwh_delivered_month: Number(kwh_delivered_month.toFixed(1)),
       kwh_used_month: Number(kwh_used_month.toFixed(1)),
       rooms_total: rooms.length,
       rooms_occupied: occupied,
       rooms_out: out,
+      rooms_vacant: rooms.length - occupied,
     },
     alerts,
   });
 });
+
+/* ---------- expenses (for net-profit tracking) ---------- */
+app.get("/api/owner/expenses", requireOwner, (req, res) => {
+  const rows = db.prepare("SELECT id, label, amount, category, created_at FROM expenses WHERE owner_id=? ORDER BY id DESC LIMIT 100").all(req.subjectId);
+  const d = new Date();
+  const startMonth = new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
+  const month_total = db.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE owner_id=? AND created_at>=?").get(req.subjectId, startMonth).v;
+  res.json({ expenses: rows, month_total: Math.round(month_total) });
+});
+app.post("/api/owner/expenses", requireOwner, (req, res) => {
+  const { label, amount, category } = req.body || {};
+  if (!label || !amount || Number(amount) <= 0) return res.status(400).json({ error: "Label and amount required" });
+  db.prepare("INSERT INTO expenses (owner_id, label, amount, category, created_at) VALUES (?,?,?,?,?)")
+    .run(req.subjectId, String(label).slice(0, 80), Number(amount), category || null, now());
+  res.json({ ok: true });
+});
+app.delete("/api/owner/expenses/:id", requireOwner, (req, res) => {
+  const row = db.prepare("SELECT id FROM expenses WHERE id=? AND owner_id=?").get(req.params.id, req.subjectId);
+  if (!row) return res.status(404).json({ error: "Not found" });
+  db.prepare("DELETE FROM expenses WHERE id=?").run(row.id);
+  res.json({ ok: true });
+});
+
+/* ---------- data backup (owner downloads everything) ---------- */
+app.get("/api/owner/backup", requireOwner, (req, res) => {
+  const oid = req.subjectId;
+  const rooms = db.prepare("SELECT id, name, utility, unit, balance_kwh, price_per_kwh, status FROM rooms WHERE owner_id=?").all(oid);
+  const roomIds = rooms.map(r => r.id);
+  const inList = roomIds.length ? `(${roomIds.map(() => "?").join(",")})` : "(NULL)";
+  const tenants = roomIds.length ? db.prepare(`SELECT id, room_id, name, username, rental_start, rental_end, rent_amount, rent_due_day, deposit, status FROM tenants WHERE room_id IN ${inList}`).all(...roomIds) : [];
+  const transactions = roomIds.length ? db.prepare(`SELECT room_id, tenant_id, type, idr_amount, kwh_amount, note, created_at FROM transactions WHERE room_id IN ${inList} ORDER BY id`).all(...roomIds) : [];
+  const rent = db.prepare("SELECT tenant_id, room_id, period, amount, note, paid_at FROM rent_payments WHERE owner_id=? ORDER BY id").all(oid);
+  const expenses = db.prepare("SELECT label, amount, category, created_at FROM expenses WHERE owner_id=? ORDER BY id").all(oid);
+  res.json({ exported_at: now(), rooms, tenants, transactions, rent, expenses });
+});
+
 app.post("/api/owner/rooms", requireOwner, (req, res) => {
   const {
     name,
@@ -382,7 +436,16 @@ app.post("/api/owner/rooms/:id/checkout", requireOwner, async (req, res) => {
     try { await sendCommand(creds, room.tuya_device_id, room.switch_code, false); }
     catch (e) { console.error("[checkout] switch off failed:", e.message); }
   }
-  res.json({ ok: true, burnt_kwh: Number(leftover.toFixed(3)) });
+
+  // deposit refund helper: deposit minus any unpaid rent for the current month
+  let deposit = null, unpaid_rent = 0, suggested_refund = null;
+  if (tenant && tenant.deposit) {
+    deposit = tenant.deposit;
+    const rs = rentStatus(tenant);
+    if (rs && rs.state !== "paid") unpaid_rent = Math.max(0, rs.amount - rs.paid);
+    suggested_refund = Math.max(0, deposit - unpaid_rent);
+  }
+  res.json({ ok: true, burnt_kwh: Number(leftover.toFixed(3)), deposit, unpaid_rent, suggested_refund });
 });
 
 /* ======================================================================
@@ -492,28 +555,46 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
 
 /* ---------- per-owner payment (QRIS) ---------- */
 app.get("/api/owner/payment", requireOwner, (req, res) => {
-  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name FROM owners WHERE id = ?").get(req.subjectId);
+  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name, phone, cost_per_kwh FROM owners WHERE id = ?").get(req.subjectId);
   res.json({
     qris: o?.qris_image || null,
     payment_note: o?.payment_note || "",
     bank_name: o?.bank_name || "",
     bank_account_number: o?.bank_account_number || "",
     bank_account_name: o?.bank_account_name || "",
+    phone: o?.phone || "",
+    cost_per_kwh: o?.cost_per_kwh || "",
   });
 });
 app.post("/api/owner/payment", requireOwner, (req, res) => {
-  const { qris, payment_note, bank_name, bank_account_number, bank_account_name } = req.body || {};
+  const { qris, payment_note, bank_name, bank_account_number, bank_account_name, phone, cost_per_kwh } = req.body || {};
   if (qris !== undefined) db.prepare("UPDATE owners SET qris_image = ? WHERE id = ?").run(qris || null, req.subjectId);
   if (payment_note !== undefined) db.prepare("UPDATE owners SET payment_note = ? WHERE id = ?").run(payment_note || "", req.subjectId);
   if (bank_name !== undefined) db.prepare("UPDATE owners SET bank_name = ? WHERE id = ?").run(bank_name || null, req.subjectId);
   if (bank_account_number !== undefined) db.prepare("UPDATE owners SET bank_account_number = ? WHERE id = ?").run(bank_account_number || null, req.subjectId);
   if (bank_account_name !== undefined) db.prepare("UPDATE owners SET bank_account_name = ? WHERE id = ?").run(bank_account_name || null, req.subjectId);
+  if (phone !== undefined) db.prepare("UPDATE owners SET phone = ? WHERE id = ?").run(phone || null, req.subjectId);
+  if (cost_per_kwh !== undefined) db.prepare("UPDATE owners SET cost_per_kwh = ? WHERE id = ?").run(cost_per_kwh ? Number(cost_per_kwh) : null, req.subjectId);
   res.json({ ok: true });
+});
+
+// Tenant's own statement: their top-ups and rent payments.
+app.get("/api/tenant/statement", requireTenant, (req, res) => {
+  const tenant = db.prepare("SELECT * FROM tenants WHERE id = ?").get(req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Not found" });
+  const room = db.prepare("SELECT unit FROM rooms WHERE id = ?").get(tenant.room_id);
+  const topups = db.prepare(
+    "SELECT idr_amount, kwh_amount, type, created_at FROM transactions WHERE room_id=? AND created_at>=? ORDER BY id DESC LIMIT 30"
+  ).all(tenant.room_id, tenant.rental_start);
+  const rent = db.prepare(
+    "SELECT period, amount, paid_at FROM rent_payments WHERE tenant_id=? ORDER BY paid_at DESC LIMIT 24"
+  ).all(tenant.id);
+  res.json({ unit: room?.unit || "kWh", topups, rent });
 });
 
 // ---- tenants ----
 app.post("/api/owner/tenants", requireOwner, (req, res) => {
-  const { room_id, name, months = 1, rent_amount = null, rent_due_day = null } = req.body || {};
+  const { room_id, name, months = 1, rent_amount = null, rent_due_day = null, deposit = null } = req.body || {};
   if (!room_id || !name) return res.status(400).json({ error: "room_id and name required" });
   const room = ownerRoom(room_id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
@@ -526,12 +607,13 @@ app.post("/api/owner/tenants", requireOwner, (req, res) => {
   end.setMonth(end.getMonth() + Number(months));
 
   db.prepare(
-    `INSERT INTO tenants (room_id, name, username, access_hash, rental_start, rental_end, rent_amount, rent_due_day, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`
+    `INSERT INTO tenants (room_id, name, username, access_hash, rental_start, rental_end, rent_amount, rent_due_day, deposit, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`
   ).run(
     room_id, name, username, hash(code), start.toISOString(), end.toISOString(),
     rent_amount ? Number(rent_amount) : null,
     rent_due_day ? Number(rent_due_day) : null,
+    deposit ? Number(deposit) : null,
     now()
   );
 
@@ -548,11 +630,13 @@ function tenantOfOwner(tenantId, ownerId) {
 app.patch("/api/owner/tenants/:id/rent", requireOwner, (req, res) => {
   const tenant = tenantOfOwner(req.params.id, req.subjectId);
   if (!tenant) return res.status(404).json({ error: "Tenant not found" });
-  const { rent_amount, rent_due_day } = req.body || {};
+  const { rent_amount, rent_due_day, deposit } = req.body || {};
   if (rent_amount !== undefined)
     db.prepare("UPDATE tenants SET rent_amount=? WHERE id=?").run(rent_amount ? Number(rent_amount) : null, tenant.id);
   if (rent_due_day !== undefined)
     db.prepare("UPDATE tenants SET rent_due_day=? WHERE id=?").run(rent_due_day ? Number(rent_due_day) : null, tenant.id);
+  if (deposit !== undefined)
+    db.prepare("UPDATE tenants SET deposit=? WHERE id=?").run(deposit ? Number(deposit) : null, tenant.id);
   res.json({ ok: true });
 });
 // Record a rent payment.
@@ -575,6 +659,7 @@ app.get("/api/owner/tenants/:id/rent", requireOwner, (req, res) => {
     name: tenant.name,
     rent_amount: tenant.rent_amount || null,
     rent_due_day: tenant.rent_due_day || 1,
+    deposit: tenant.deposit || null,
     status: rentStatus(tenant),
     payments,
   });
@@ -606,6 +691,17 @@ app.delete("/api/owner/tenants/:id", requireOwner, (req, res) => {
   res.json({ ok: true });
 });
 
+// Resend login: make a fresh access code and return the tenant's login details.
+app.post("/api/owner/tenants/:id/reset-code", requireOwner, (req, res) => {
+  const tenant = db
+    .prepare("SELECT t.* FROM tenants t JOIN rooms r ON t.room_id = r.id WHERE t.id = ? AND r.owner_id = ?")
+    .get(req.params.id, req.subjectId);
+  if (!tenant) return res.status(404).json({ error: "Tenant not found" });
+  const code = makeAccessCode();
+  db.prepare("UPDATE tenants SET access_hash = ? WHERE id = ?").run(hash(code), tenant.id);
+  res.json({ ok: true, username: tenant.username, code, name: tenant.name });
+});
+
 /* ======================================================================
    TENANT ROUTES (the customer app)
    ====================================================================== */
@@ -617,6 +713,9 @@ app.get("/api/tenant/me", requireTenant, (req, res) => {
   const recent = db
     .prepare("SELECT kwh_used, created_at FROM consumption_log WHERE room_id = ? ORDER BY id DESC LIMIT 20")
     .all(tenant.room_id);
+  const owner = db.prepare("SELECT phone, display_name, username FROM owners WHERE id = ?").get(room.owner_id);
+  const usage = roomUsage(room.id);
+  const dleft = predictDaysLeft(room.balance_kwh, usage.avgDaily);
   res.json({
     name: tenant.name,
     room: room.name,
@@ -627,6 +726,9 @@ app.get("/api/tenant/me", requireTenant, (req, res) => {
     price_per_kwh: room.price_per_kwh,
     utility: room.utility || "electricity",
     unit: room.unit || "kWh",
+    days_left: dleft === null ? null : Number(dleft.toFixed(1)),
+    owner_phone: owner?.phone || "",
+    owner_name: owner?.display_name || owner?.username || "",
     recent_usage: recent,
   });
 });
