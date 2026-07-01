@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const DB_PATH = process.env.DB_PATH || "./data/power.db";
+export { DB_PATH };
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 const db = new Database(DB_PATH);
