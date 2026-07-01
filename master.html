@@ -48,6 +48,15 @@
   .bkrow{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 14px;margin-bottom:8px}
   .bkname{font-size:13px;font-weight:600;word-break:break-all}
   .bksub{font-size:12px;color:var(--muted);margin-top:2px}
+  .warnbox{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.4);border-radius:12px;padding:13px 15px;font-size:13.5px;line-height:1.5;color:var(--text)}
+  .warnbox ul{margin:8px 0 0 18px;padding:0;line-height:1.8}
+  .rst-err{color:#f87171;font-size:13px;min-height:16px;margin-top:10px}
+  .btn.danger[disabled]{opacity:.45;cursor:not-allowed}
+  .dropzone{margin-top:14px;border:2px dashed var(--line);border-radius:14px;padding:26px 18px;text-align:center;cursor:pointer;transition:border-color .15s, background .15s}
+  .dropzone:hover{border-color:var(--accent,#f59300)}
+  .dropzone.drag{border-color:var(--accent,#f59300);background:rgba(245,147,0,.08)}
+  .dz-title{font-weight:600;font-size:14px}
+  .dz-sub{font-size:12.5px;color:var(--muted);margin-top:4px}
   .empty h3{font-family:"Space Grotesk";color:var(--text);margin:0 0 6px}
   /* auth */
   .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
@@ -109,6 +118,14 @@
 
     <div class="toolbar" style="margin-top:30px"><h2>Backups &amp; data</h2><button class="btn sm" onclick="backupNow()">Back up now</button></div>
     <div id="backups"></div>
+
+    <div id="dropzone" class="dropzone" onclick="document.getElementById('restoreFile').click()">
+      <div class="dz-title">⤓ Restore from a backup</div>
+      <div class="dz-sub">Drag a <b>.db</b> backup file here — or click to choose one</div>
+      <input type="file" id="restoreFile" accept=".db" style="display:none" onchange="restoreFromFile(this.files[0]); this.value='';" />
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-top:6px">A backup file can't be opened by double-clicking — it's the raw data. Drop it here to load it back in.</div>
+
     <div style="margin-top:16px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--card)">
       <div style="font-weight:600;margin-bottom:4px">Testing phase</div>
       <div style="font-size:13px;color:var(--muted);margin-bottom:10px">Clears every room, tenant, top-up, rent record, payment and expense so you can start clean. Owner logins are kept, and a safety backup is taken first.</div>
@@ -186,13 +203,64 @@ async function downloadBackup(name){
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
   }catch(e){ toast(e.message); }
 }
-async function resetData(){
-  if(!confirm('This deletes ALL rooms, tenants, top-ups, rent, payments and expenses for every owner.\n\nOwner logins are kept, and a safety backup is taken first.\n\nContinue?')) return;
-  const c=prompt('Type RESET to confirm:');
-  if(c!=='RESET'){ if(c!==null) toast('Not confirmed'); return; }
-  try{ await api('POST','/api/super/reset-data',{confirm:'RESET'}); toast('Data reset — clean for testing'); loadBackups(); load(); }
-  catch(e){ toast(e.message); }
+function resetData(){
+  openModal(`
+    <h3 style="color:#f87171">⚠ Reset all data</h3>
+    <div class="warnbox">
+      <b>This permanently deletes the following for every owner:</b>
+      <ul>
+        <li>All rooms and their balances</li>
+        <li>All tenants and their logins</li>
+        <li>All top-ups, rent records and payment proofs</li>
+        <li>All expenses</li>
+      </ul>
+      <div style="margin-top:10px">Owner logins are kept. A safety backup is saved automatically first — but if you're unsure, tap <b>Cancel</b> and download a backup before doing this.</div>
+    </div>
+    <label style="margin-top:14px">1. Type <b>RESET</b> to confirm</label>
+    <input id="rst_word" autocapitalize="characters" autocomplete="off" placeholder="RESET" oninput="chkReset()" />
+    <label style="margin-top:12px">2. Enter your super-admin password</label>
+    <input id="rst_pw" type="password" autocomplete="off" placeholder="Password" oninput="chkReset()" />
+    <div id="rst_err" class="rst-err"></div>
+    <div class="row">
+      <button class="btn ghost" onclick="closeModal()">Cancel — keep my data</button>
+      <button class="btn danger" id="rst_go" onclick="doReset()" disabled>Reset everything</button>
+    </div>`);
 }
+function chkReset(){
+  const ok = $('#rst_word').value.trim()==='RESET' && $('#rst_pw').value.length>0;
+  const b=$('#rst_go'); if(b) b.disabled=!ok;
+}
+async function doReset(){
+  const word=$('#rst_word').value.trim(), pw=$('#rst_pw').value, err=$('#rst_err');
+  if(word!=='RESET'){ err.textContent='Type RESET exactly to confirm.'; return; }
+  if(!pw){ err.textContent='Enter your password.'; return; }
+  if(!confirm('Last check — really delete all data? This cannot be undone except from a backup.')) return;
+  err.textContent='';
+  try{
+    await api('POST','/api/super/reset-data',{confirm:'RESET',password:pw});
+    closeModal(); toast('Data reset — clean for testing'); loadBackups(); load();
+  }catch(e){ err.textContent=e.message; }
+}
+function restoreFromFile(file){
+  if(!file) return;
+  if(!/\.db$/i.test(file.name)){ toast('Please choose a .db backup file'); return; }
+  if(!confirm('Restore data from “'+file.name+'”?\n\nThis REPLACES all current rooms, tenants, payments and expenses with the contents of this backup. A safety backup of the current data is taken first.\n\nContinue?')) return;
+  const c=prompt('Type RESTORE to confirm:');
+  if(c!=='RESTORE'){ if(c!==null) toast('Not confirmed'); return; }
+  toast('Restoring…');
+  fetch('/api/super/restore',{method:'POST',headers:{Authorization:'Bearer '+TOKEN,'Content-Type':'application/octet-stream'},body:file})
+    .then(async res=>{ const d=await res.json().catch(()=>({})); if(!res.ok) throw new Error(d.error||'Restore failed'); toast('Restored ✓'); loadBackups(); load(); })
+    .catch(e=>toast(e.message));
+}
+(function setupDropzone(){
+  const dz=document.getElementById('dropzone'); if(!dz) return;
+  ['dragenter','dragover'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();e.stopPropagation();dz.classList.add('drag');}));
+  ['dragleave','dragend'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();e.stopPropagation();dz.classList.remove('drag');}));
+  dz.addEventListener('drop',e=>{e.preventDefault();e.stopPropagation();dz.classList.remove('drag');const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];if(f)restoreFromFile(f);});
+  // stop the browser from opening a file if it's dropped anywhere else on the page
+  window.addEventListener('dragover',e=>e.preventDefault());
+  window.addEventListener('drop',e=>e.preventDefault());
+})();
 function render(owners){
   const wrap=$('#owners');
   if(!owners.length){ wrap.innerHTML=`<div class="empty"><h3>No owners yet</h3><p>Add your first owner — each one gets their own console and their own QRIS.</p><button class="btn primary" style="margin-top:14px" onclick="openAddOwner()">+ Add owner</button></div>`; return; }
