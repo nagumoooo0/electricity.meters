@@ -31,7 +31,11 @@ function setRoomSwitch(room, on) {
   );
 }
 
-async function processRoom(room) {
+// When Tuya looks broadly unreachable we enter "degraded mode": we keep reading,
+// but we DO NOT cut anyone's power (fail-safe). Turning power back ON is still allowed.
+let degraded = false;
+
+async function processRoom(room, degradedNow) {
   // ---- duration control: has the active tenant's rental ended? ----
   const tenant = db
     .prepare("SELECT * FROM tenants WHERE room_id = ? AND status = 'active'")
@@ -41,14 +45,21 @@ async function processRoom(room) {
     db.prepare("UPDATE rooms SET is_on = 0, status = 'out' WHERE id = ?").run(room.id);
     setRoomSwitch(room, false);
     console.log(`[meter] ${room.name}: tenant rental ended -> switched off`);
-    return;
+    return "ok";
   }
 
   const creds = credsForOwner(room.owner_id);
-  if (!isTuyaConfigured(creds) || !room.tuya_device_id) return; // nothing to meter yet
+  if (!isTuyaConfigured(creds) || !room.tuya_device_id) return "skip"; // nothing to meter yet
 
-  // ---- read the meter ----
-  const status = await getDeviceStatus(creds, room.tuya_device_id);
+  // ---- read the meter (record device reachability) ----
+  let status;
+  try {
+    status = await getDeviceStatus(creds, room.tuya_device_id);
+  } catch (e) {
+    db.prepare("UPDATE rooms SET device_online = 0 WHERE id = ?").run(room.id);
+    console.error(`[meter] read failed for ${room.name}:`, e.message);
+    return "offline";
+  }
 
   // live load for the host dashboard (units vary by device, stored raw)
   const live_power = readEnergyFromStatus(status, "cur_power");
@@ -59,13 +70,24 @@ async function processRoom(room) {
   ).run(live_power, live_current, live_voltage, now(), room.id);
 
   const raw = readEnergyFromStatus(status, room.energy_code);
-  if (raw === null || Number.isNaN(raw)) return; // wrong code or device offline
+  if (raw === null || Number.isNaN(raw)) {
+    db.prepare("UPDATE rooms SET device_online = 0 WHERE id = ?").run(room.id);
+    return "offline"; // wrong code or device offline
+  }
+  // device answered with a valid reading -> it's online
+  db.prepare("UPDATE rooms SET device_online = 1, device_seen_at = ? WHERE id = ?").run(now(), room.id);
 
   let used = 0;
   if (room.last_reading !== null && room.last_reading !== undefined) {
     const delta = raw - room.last_reading;
     // guard against a meter reset/power-cycle (reading goes backwards)
     used = delta > 0 ? delta / room.energy_divisor : 0;
+    // guard against a corrupted forward spike wrongly burning the balance
+    const maxPerTick = Number(process.env.MAX_KWH_PER_TICK || 100);
+    if (used > maxPerTick) {
+      console.warn(`[meter] ${room.name}: implausible jump ${used.toFixed(1)} kWh ignored`);
+      used = 0;
+    }
   }
 
   // ---- race-safe balance update ----
@@ -98,21 +120,34 @@ async function processRoom(room) {
     setRoomSwitch(room, true);
     console.log(`[meter] ${room.name}: balance restored -> switched on`);
   } else if (!shouldBeOn && fresh.is_on) {
-    db.prepare("UPDATE rooms SET is_on = 0 WHERE id = ?").run(room.id);
-    setRoomSwitch(room, false);
-    console.log(`[meter] ${room.name}: balance empty -> switched off`);
+    if (degradedNow) {
+      // Tuya looks broadly down — don't trust a lone "empty" reading enough to cut power.
+      console.warn(`[meter] ${room.name}: would switch off, but Tuya looks degraded — holding power ON`);
+    } else {
+      db.prepare("UPDATE rooms SET is_on = 0 WHERE id = ?").run(room.id);
+      setRoomSwitch(room, false);
+      console.log(`[meter] ${room.name}: balance empty -> switched off`);
+    }
   }
+  return "ok";
 }
 
 async function tick() {
   const rooms = db.prepare("SELECT * FROM rooms").all();
+  let attempted = 0, offline = 0;
   for (const room of rooms) {
     try {
-      await processRoom(room);
+      const r = await processRoom(room, degraded);
+      if (r === "ok" || r === "offline") { attempted++; if (r === "offline") offline++; }
     } catch (e) {
       console.error(`[meter] error on ${room.name}:`, e.message);
     }
   }
+  // Decide degraded mode for the NEXT tick: many devices failing = probable Tuya outage.
+  const was = degraded;
+  degraded = attempted >= 3 && offline / attempted > 0.5;
+  if (degraded && !was) console.warn(`[meter] DEGRADED MODE ON — ${offline}/${attempted} devices unreachable; pausing power cut-offs`);
+  if (!degraded && was) console.log(`[meter] degraded mode cleared — ${offline}/${attempted} unreachable`);
 }
 
 export function startMeter() {
