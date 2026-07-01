@@ -5,7 +5,9 @@
 
 import "dotenv/config";
 import express from "express";
-import db, { now, getSetting, setSetting } from "./db.js";
+import fs from "node:fs";
+import path from "node:path";
+import db, { now, getSetting, setSetting, DB_PATH } from "./db.js";
 import {
   hash,
   verify,
@@ -940,6 +942,61 @@ app.post("/api/super/owners/:id/reset-password", requireSuper, (req, res) => {
   res.json({ ok: true });
 });
 
+/* ---------------- backups (super-admin) ---------------- */
+// List the snapshots currently on the server.
+app.get("/api/super/backups", requireSuper, (_req, res) => {
+  let files = [];
+  try {
+    files = fs.readdirSync(BACKUP_DIR)
+      .filter((f) => f.endsWith(".db"))
+      .map((f) => {
+        const st = fs.statSync(path.join(BACKUP_DIR, f));
+        return { name: f, size: st.size, at: st.mtime.toISOString() };
+      })
+      .sort((a, b) => (a.at < b.at ? 1 : -1));
+  } catch {}
+  res.json({ backups: files, keep: KEEP_BACKUPS });
+});
+
+// Make a snapshot right now.
+app.post("/api/super/backups/now", requireSuper, async (_req, res) => {
+  const dest = await makeBackup("manual");
+  if (!dest) return res.status(500).json({ error: "Backup failed" });
+  res.json({ ok: true, name: path.basename(dest) });
+});
+
+// Download a specific snapshot to your own computer (off-site copy).
+app.get("/api/super/backups/:name/download", requireSuper, (req, res) => {
+  const name = path.basename(req.params.name || ""); // block path traversal
+  if (!name.endsWith(".db")) return res.status(400).json({ error: "Bad file" });
+  const full = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(full)) return res.status(404).json({ error: "Not found" });
+  res.download(full, name);
+});
+
+/* ---------------- testing reset (super-admin) ---------------- */
+// Wipe all operational data so testing can start clean. Owner logins are KEPT.
+// A safety snapshot is taken first, so even this is recoverable.
+app.post("/api/super/reset-data", requireSuper, async (req, res) => {
+  if ((req.body?.confirm || "") !== "RESET")
+    return res.status(400).json({ error: "Type RESET to confirm" });
+  await makeBackup("before-reset");
+  const tables = ["consumption_log", "transactions", "payment_requests", "rent_payments", "expenses", "tenants", "rooms"];
+  const counts = {};
+  const wipe = db.transaction(() => {
+    for (const t of tables) {
+      try {
+        counts[t] = db.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n;
+        db.prepare(`DELETE FROM ${t}`).run();
+      } catch (e) { counts[t] = `skip: ${e.message}`; }
+    }
+    try { db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('rooms','tenants','transactions','rent_payments','payment_requests','expenses','consumption_log')").run(); } catch {}
+  });
+  wipe();
+  console.log("[reset] operational data cleared by super-admin");
+  res.json({ ok: true, cleared: counts });
+});
+
 // Surface real errors to the app instead of a generic 500, so problems are legible.
 app.use((err, _req, res, _next) => {
   console.error("[error]", err.message);
@@ -948,7 +1005,43 @@ app.use((err, _req, res, _next) => {
 });
 
 const PORT = process.env.PORT || 3000;
+
+/* ======================================================================
+   AUTOMATED BACKUPS
+   A consistent snapshot of the database is written to /data/backups on a
+   schedule (and before any data reset). NOTE: these live on the SAME Railway
+   volume as the live DB — they protect against corruption, bad deploys and
+   accidental data loss, but NOT against the whole volume being destroyed.
+   For that, a super-admin can download a snapshot to their own computer.
+   ====================================================================== */
+const BACKUP_DIR = path.join(path.dirname(DB_PATH), "backups");
+try { fs.mkdirSync(BACKUP_DIR, { recursive: true }); } catch {}
+const KEEP_BACKUPS = Number(process.env.KEEP_BACKUPS || 14);
+
+async function makeBackup(reason = "auto") {
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const dest = path.join(BACKUP_DIR, `power-${stamp}-${reason}.db`);
+    await db.backup(dest);
+    const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith(".db")).sort();
+    while (files.length > KEEP_BACKUPS) {
+      const old = files.shift();
+      try { fs.unlinkSync(path.join(BACKUP_DIR, old)); } catch {}
+    }
+    console.log(`[backup] saved ${path.basename(dest)} — keeping ${files.length}`);
+    return dest;
+  } catch (e) {
+    console.error("[backup] failed:", e.message);
+    return null;
+  }
+}
+function startBackups() {
+  setTimeout(() => makeBackup("startup"), 15000);          // one soon after boot
+  setInterval(() => makeBackup("daily"), 24 * 60 * 60 * 1000); // then every 24h
+}
+
 app.listen(PORT, () => {
   console.log(`[server] GoElektrik Power API on port ${PORT}`);
   startMeter();
+  startBackups();
 });
