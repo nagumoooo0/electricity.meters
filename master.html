@@ -45,6 +45,9 @@
   .tuyaTag.on{background:rgba(52,211,153,.15);color:var(--ok)} .tuyaTag.off{background:rgba(255,255,255,.06);color:var(--muted)}
   .owner .acts{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
   .empty{background:var(--card);border:1px dashed var(--line);border-radius:var(--radius);padding:44px 24px;text-align:center;color:var(--muted)}
+  .bkrow{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 14px;margin-bottom:8px}
+  .bkname{font-size:13px;font-weight:600;word-break:break-all}
+  .bksub{font-size:12px;color:var(--muted);margin-top:2px}
   .empty h3{font-family:"Space Grotesk";color:var(--text);margin:0 0 6px}
   /* auth */
   .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
@@ -103,6 +106,14 @@
   <main>
     <div class="toolbar"><h2>Owners</h2><button class="btn primary sm" onclick="openAddOwner()">+ Add owner</button></div>
     <div class="owners" id="owners"></div>
+
+    <div class="toolbar" style="margin-top:30px"><h2>Backups &amp; data</h2><button class="btn sm" onclick="backupNow()">Back up now</button></div>
+    <div id="backups"></div>
+    <div style="margin-top:16px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--card)">
+      <div style="font-weight:600;margin-bottom:4px">Testing phase</div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:10px">Clears every room, tenant, top-up, rent record, payment and expense so you can start clean. Owner logins are kept, and a safety backup is taken first.</div>
+      <button class="btn danger sm" onclick="resetData()">⚠ Reset all data (testing)</button>
+    </div>
   </main>
 </div>
 
@@ -146,6 +157,41 @@ function logout(){TOKEN='';try{localStorage.removeItem('ge_super_token')}catch{}
 
 async function load(){
   try{ const {owners}=await api('GET','/api/super/owners'); render(owners); }catch(e){ toast(e.message); }
+  loadBackups();
+}
+async function loadBackups(){
+  const el=$('#backups'); if(!el) return;
+  try{
+    const {backups,keep}=await api('GET','/api/super/backups');
+    if(!backups.length){ el.innerHTML=`<div style="font-size:13px;color:var(--muted)">No snapshots yet — the first is taken shortly after the server starts, then automatically every day.</div>`; return; }
+    el.innerHTML=backups.map(b=>`
+      <div class="bkrow">
+        <div><div class="bkname">${b.name}</div><div class="bksub">${new Date(b.at).toLocaleString()} · ${(b.size/1024).toFixed(0)} KB</div></div>
+        <button class="btn sm" onclick="downloadBackup('${b.name}')">Download</button>
+      </div>`).join('')+
+      `<div style="font-size:12px;color:var(--muted);margin-top:8px">Automatic daily snapshots, keeping the latest ${keep}. These sit on Railway — download one now and then to keep a copy on your own computer.</div>`;
+  }catch(e){ /* ignore */ }
+}
+async function backupNow(){
+  try{ await api('POST','/api/super/backups/now'); toast('Snapshot saved'); loadBackups(); }
+  catch(e){ toast(e.message); }
+}
+async function downloadBackup(name){
+  try{
+    const res=await fetch('/api/super/backups/'+encodeURIComponent(name)+'/download',{headers:{Authorization:'Bearer '+TOKEN}});
+    if(!res.ok) throw new Error('Download failed');
+    const blob=await res.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download=name;
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  }catch(e){ toast(e.message); }
+}
+async function resetData(){
+  if(!confirm('This deletes ALL rooms, tenants, top-ups, rent, payments and expenses for every owner.\n\nOwner logins are kept, and a safety backup is taken first.\n\nContinue?')) return;
+  const c=prompt('Type RESET to confirm:');
+  if(c!=='RESET'){ if(c!==null) toast('Not confirmed'); return; }
+  try{ await api('POST','/api/super/reset-data',{confirm:'RESET'}); toast('Data reset — clean for testing'); loadBackups(); load(); }
+  catch(e){ toast(e.message); }
 }
 function render(owners){
   const wrap=$('#owners');
@@ -247,7 +293,7 @@ function toggleTheme(){
   const theme=(()=>{try{return localStorage.getItem('ge_master_theme')||'light'}catch{return 'light'}})();
   applyTheme(theme);
   ['u','p'].forEach(id=>$('#'+id).addEventListener('keydown',e=>{if(e.key==='Enter')doAuth();}));
-  if(TOKEN){ api('GET','/api/super/owners').then(({owners})=>{$('#loginView').style.display='none';$('#appView').style.display='block';render(owners);}).catch(()=>logout()); }
+  if(TOKEN){ api('GET','/api/super/owners').then(({owners})=>{$('#loginView').style.display='none';$('#appView').style.display='block';render(owners);loadBackups();}).catch(()=>logout()); }
 })();
 </script>
 </body>
