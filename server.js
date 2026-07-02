@@ -103,10 +103,10 @@ const manifest = (name, short, start, theme, bg) => ({
 });
 app.get("/manifest-owner.webmanifest", (_q, res) =>
   res.type("application/manifest+json").send(JSON.stringify(
-    manifest("GoElektrik Power", "GoElektrik", "/", "#0e1726", "#e9edf2"))));
+    manifest("Sera", "Sera", "/", "#0e1726", "#e9edf2"))));
 app.get("/manifest-tenant.webmanifest", (_q, res) =>
   res.type("application/manifest+json").send(JSON.stringify(
-    manifest("Listrik Saya \u2014 GoElektrik", "Listrik Saya", "/tenant", "#0e1726", "#0e1726"))));
+    manifest("Listrik Saya \u2014 Sera", "Listrik Saya", "/tenant", "#0e1726", "#0e1726"))));
 
 const SW = `const C='ge-v1';
 self.addEventListener('install',e=>self.skipWaiting());
@@ -175,7 +175,8 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       energy_code: r.energy_code,
       energy_divisor: r.energy_divisor,
       price_per_kwh: r.price_per_kwh,
-      balance_kwh: Number(r.balance_kwh.toFixed(3)),
+      balance_kwh: Number(Math.max(0, r.balance_kwh).toFixed(3)),
+      emergency: !!r.is_on && r.balance_kwh <= 0, // on despite empty = night reserve in use
       status: r.status, // ok | low | out
       is_on: !!r.is_on,
       live_power: r.live_power,
@@ -331,7 +332,7 @@ app.get("/api/owner/export.csv", requireOwner, (req, res) => {
   const q = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const csv = [header, ...rows].map((r) => r.map(q).join(",")).join("\n");
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader("Content-Disposition", `attachment; filename="goelektrik-accounting-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.setHeader("Content-Disposition", `attachment; filename="sera-accounting-${new Date().toISOString().slice(0, 10)}.csv"`);
   res.send("\uFEFF" + csv); // BOM so Excel opens UTF-8 correctly
 });
 
@@ -617,7 +618,7 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
 
 /* ---------- per-owner payment (QRIS) ---------- */
 app.get("/api/owner/payment", requireOwner, (req, res) => {
-  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name, phone, cost_per_kwh FROM owners WHERE id = ?").get(req.subjectId);
+  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name, phone, cost_per_kwh, grace_enabled, grace_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(req.subjectId);
   res.json({
     qris: o?.qris_image || null,
     payment_note: o?.payment_note || "",
@@ -626,6 +627,10 @@ app.get("/api/owner/payment", requireOwner, (req, res) => {
     bank_account_name: o?.bank_account_name || "",
     phone: o?.phone || "",
     cost_per_kwh: o?.cost_per_kwh || "",
+    grace_enabled: o?.grace_enabled == null ? 1 : o.grace_enabled,
+    grace_kwh: o?.grace_kwh == null ? 2 : o.grace_kwh,
+    grace_start: o?.grace_start == null ? 22 : o.grace_start,
+    grace_end: o?.grace_end == null ? 6 : o.grace_end,
   });
 });
 app.post("/api/owner/payment", requireOwner, (req, res) => {
@@ -637,6 +642,11 @@ app.post("/api/owner/payment", requireOwner, (req, res) => {
   if (bank_account_name !== undefined) db.prepare("UPDATE owners SET bank_account_name = ? WHERE id = ?").run(bank_account_name || null, req.subjectId);
   if (phone !== undefined) db.prepare("UPDATE owners SET phone = ? WHERE id = ?").run(phone || null, req.subjectId);
   if (cost_per_kwh !== undefined) db.prepare("UPDATE owners SET cost_per_kwh = ? WHERE id = ?").run(cost_per_kwh ? Number(cost_per_kwh) : null, req.subjectId);
+  const g = req.body || {};
+  if (g.grace_enabled !== undefined) db.prepare("UPDATE owners SET grace_enabled = ? WHERE id = ?").run(g.grace_enabled ? 1 : 0, req.subjectId);
+  if (g.grace_kwh !== undefined) db.prepare("UPDATE owners SET grace_kwh = ? WHERE id = ?").run(g.grace_kwh === "" ? 2 : Number(g.grace_kwh), req.subjectId);
+  if (g.grace_start !== undefined) db.prepare("UPDATE owners SET grace_start = ? WHERE id = ?").run(g.grace_start === "" ? 22 : Number(g.grace_start), req.subjectId);
+  if (g.grace_end !== undefined) db.prepare("UPDATE owners SET grace_end = ? WHERE id = ?").run(g.grace_end === "" ? 6 : Number(g.grace_end), req.subjectId);
   res.json({ ok: true });
 });
 
@@ -778,11 +788,13 @@ app.get("/api/tenant/me", requireTenant, (req, res) => {
   const owner = db.prepare("SELECT phone, display_name, username FROM owners WHERE id = ?").get(room.owner_id);
   const usage = roomUsage(room.id);
   const dleft = predictDaysLeft(room.balance_kwh, usage.avgDaily);
+  const emergency = !!room.is_on && room.balance_kwh <= 0; // power on despite empty = night reserve
   res.json({
     name: tenant.name,
     room: room.name,
     rental_end: tenant.rental_end,
-    balance_kwh: Number(room.balance_kwh.toFixed(2)),
+    balance_kwh: Number(Math.max(0, room.balance_kwh).toFixed(2)), // never show a scary negative
+    emergency,
     status: room.status, // ok | low | out
     power_on: !!room.is_on,
     price_per_kwh: room.price_per_kwh,
@@ -1092,7 +1104,7 @@ app.post("/api/super/restore", requireSuper, express.raw({ type: () => true, lim
   if (!buf || !buf.length) return res.status(400).json({ error: "No file received" });
   // A real SQLite file starts with these 15 bytes.
   if (buf.subarray(0, 15).toString("latin1") !== "SQLite format 3")
-    return res.status(400).json({ error: "That isn't a GoElektrik backup. Use a .db file from the Backups list." });
+    return res.status(400).json({ error: "That isn't a Sera backup. Use a .db file from the Backups list." });
   await makeBackup("before-restore"); // safety net first
   const tmp = path.join(BACKUP_DIR, `_restore-${Date.now()}.db`);
   try {
@@ -1183,7 +1195,7 @@ function restoreFromDbFile(srcPath) {
 }
 
 app.listen(PORT, () => {
-  console.log(`[server] GoElektrik Power API on port ${PORT}`);
+  console.log(`[server] Sera API on port ${PORT}`);
   startMeter();
   startBackups();
 });
