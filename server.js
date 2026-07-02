@@ -312,6 +312,55 @@ app.get("/api/owner/backup", requireOwner, (req, res) => {
   res.json({ exported_at: now(), rooms, tenants, transactions, rent, expenses });
 });
 
+/* ---------- accounting CSV export ---------- */
+app.get("/api/owner/export.csv", requireOwner, (req, res) => {
+  const oid = req.subjectId;
+  const rooms = db.prepare("SELECT id, name FROM rooms WHERE owner_id=?").all(oid);
+  const roomName = Object.fromEntries(rooms.map((r) => [r.id, r.name]));
+  const ids = rooms.map((r) => r.id);
+  const inList = ids.length ? `(${ids.map(() => "?").join(",")})` : "(NULL)";
+  const rows = [];
+  const tx = ids.length ? db.prepare(`SELECT room_id, type, idr_amount, kwh_amount, note, created_at FROM transactions WHERE room_id IN ${inList}`).all(...ids) : [];
+  for (const t of tx) rows.push([t.created_at, t.type || "topup", roomName[t.room_id] || "", t.note || "", t.idr_amount || 0, t.kwh_amount || ""]);
+  const rent = db.prepare("SELECT room_id, period, amount, paid_at FROM rent_payments WHERE owner_id=?").all(oid);
+  for (const r of rent) rows.push([r.paid_at, "rent", roomName[r.room_id] || "", "Rent " + r.period, r.amount || 0, ""]);
+  const ex = db.prepare("SELECT label, amount, created_at FROM expenses WHERE owner_id=?").all(oid);
+  for (const e of ex) rows.push([e.created_at, "expense", "", e.label || "", -(e.amount || 0), ""]);
+  rows.sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const header = ["Date", "Type", "Room", "Description", "Amount_IDR", "kWh"];
+  const q = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const csv = [header, ...rows].map((r) => r.map(q).join(",")).join("\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="goelektrik-accounting-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.send("\uFEFF" + csv); // BOM so Excel opens UTF-8 correctly
+});
+
+/* ---------- monthly invoices (rent + electricity summary per tenant) ---------- */
+app.get("/api/owner/invoices", requireOwner, (req, res) => {
+  const oid = req.subjectId;
+  const period = String(req.query.period || currentPeriod()).slice(0, 7);
+  const [y, m] = period.split("-").map(Number);
+  const start = new Date(Date.UTC(y, m - 1, 1)).toISOString();
+  const end = new Date(Date.UTC(y, m, 1)).toISOString();
+  const owner = db.prepare("SELECT display_name, username FROM owners WHERE id=?").get(oid);
+  const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id=?").all(oid);
+  const items = [];
+  for (const r of rooms) {
+    const tenant = db.prepare("SELECT * FROM tenants WHERE room_id=? AND status='active'").get(r.id);
+    if (!tenant) continue;
+    const kwh = db.prepare("SELECT COALESCE(SUM(kwh_used),0) v FROM consumption_log WHERE room_id=? AND created_at>=? AND created_at<?").get(r.id, start, end).v;
+    const topups = db.prepare("SELECT COALESCE(SUM(idr_amount),0) v FROM transactions WHERE room_id=? AND type='topup' AND created_at>=? AND created_at<?").get(r.id, start, end).v;
+    const rentPaid = db.prepare("SELECT COALESCE(SUM(amount),0) v FROM rent_payments WHERE tenant_id=? AND period=?").get(tenant.id, period).v;
+    const rent = tenant.rent_amount || 0;
+    items.push({
+      tenant: tenant.name, room: r.name, unit: r.unit || "kWh",
+      rent, rent_paid: rentPaid, rent_due: Math.max(0, rent - rentPaid),
+      kwh_used: Number(kwh.toFixed(1)), topups: Math.round(topups),
+    });
+  }
+  res.json({ period, owner_name: owner?.display_name || owner?.username || "", items });
+});
+
 app.post("/api/owner/rooms", requireOwner, (req, res) => {
   const {
     name,
@@ -1002,6 +1051,39 @@ app.post("/api/super/reset-data", requireSuper, async (req, res) => {
   wipe();
   console.log("[reset] operational data cleared by super-admin (password confirmed)");
   res.json({ ok: true, cleared: counts });
+});
+
+/* ---------- demo account (super-admin) ---------- */
+// Spins up a throwaway owner pre-filled with realistic sample data, so you can
+// show the app to a prospective landlord without touching any real records.
+// Delete it (Delete owner) when you're done.
+app.post("/api/super/demo", requireSuper, (req, res) => {
+  const suffix = Math.floor(Math.random() * 9000 + 1000);
+  const username = "demo" + suffix;
+  const password = "demo" + suffix;
+  const oid = db.prepare("INSERT INTO owners (username, pass_hash, display_name, cost_per_kwh, created_at) VALUES (?,?,?,?,?)")
+    .run(username, hash(password), "DEMO — Sample Kos", 1400, now()).lastInsertRowid;
+  const mkRoom = (name, balance, status, is_on) => db.prepare(
+    "INSERT INTO rooms (owner_id, name, utility, unit, balance_kwh, price_per_kwh, status, is_on, device_online, created_at) VALUES (?,?,?,?,?,?,?,?,1,?)"
+  ).run(oid, name, "electricity", "kWh", balance, 1500, status, is_on, now()).lastInsertRowid;
+  const mkTenant = (roomId, name, months, rent, dueDay, deposit) => {
+    const start = new Date(), end = new Date(); end.setMonth(end.getMonth() + months);
+    db.prepare("INSERT INTO tenants (room_id, name, username, access_hash, rental_start, rental_end, rent_amount, rent_due_day, deposit, status, created_at) VALUES (?,?,?,?,?,?,?,?,?, 'active', ?)")
+      .run(roomId, name, (name.toLowerCase() + suffix), hash(makeAccessCode()), start.toISOString(), end.toISOString(), rent, dueDay, deposit, now());
+  };
+  const topup = (roomId, idr, kwh) => db.prepare("INSERT INTO transactions (room_id, type, idr_amount, kwh_amount, note, created_at) VALUES (?,?,?,?,'demo',?)").run(roomId, "topup", idr, kwh, now());
+  const r1 = mkRoom("Kamar 1", 42, "ok", 1);
+  const r2 = mkRoom("Kamar 2", 3, "low", 1);
+  const r3 = mkRoom("Kamar 3", 0, "out", 0);
+  mkRoom("Kamar 4", 0, "out", 0); // left vacant on purpose
+  mkTenant(r1, "Budi", 6, 750000, 1, 500000);
+  mkTenant(r2, "Siti", 3, 800000, 5, 800000);
+  mkTenant(r3, "Andi", 1, 700000, 10, 0);
+  topup(r1, 100000, 66.7); topup(r2, 50000, 33.3); topup(r3, 100000, 66.7);
+  const budi = db.prepare("SELECT id FROM tenants WHERE room_id=? LIMIT 1").get(r1);
+  if (budi) db.prepare("INSERT INTO rent_payments (tenant_id, room_id, owner_id, period, amount, note, paid_at) VALUES (?,?,?,?,?,'demo',?)").run(budi.id, r1, oid, currentPeriod(), 750000, now());
+  console.log("[demo] created demo owner", username);
+  res.json({ ok: true, username, password });
 });
 
 // Restore from an uploaded backup .db file (drag-and-drop in the console).
