@@ -195,6 +195,9 @@
   .refund{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-top:4px}
   .refund .rrow{display:flex;justify-content:space-between;padding:6px 0;font-size:14px}
   .refund .rrow.total{border-top:1px solid var(--line);margin-top:4px;padding-top:10px;font-weight:700}
+  .inv-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+  .inv-who{font-weight:600;font-size:14px}
+  .inv-sub{font-size:12.5px;color:var(--ink-soft);margin-top:2px}
   .rentchip{font-size:10.5px;padding:2px 7px;border-radius:999px;margin-left:6px;font-weight:600;white-space:nowrap}
   .rentchip.ok{background:rgba(26,127,90,.12);color:#1a7f5a}
   .rentchip.bad{background:#fef2f2;color:#b91c1c}
@@ -887,9 +890,11 @@ async function openInsights(){
     ${profitHTML}
     <div class="ins-head">Alerts</div>
     <div class="ins-alerts">${alertsHTML}</div>
-    <div class="row" style="gap:8px;margin-top:14px">
+    <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
+      <button class="btn ghost" onclick="openInvoices()">🧾 Invoices</button>
       <button class="btn ghost" onclick="openExpenses()">Expenses</button>
-      <button class="btn ghost" onclick="downloadBackup()">Download backup</button>
+      <button class="btn ghost" onclick="exportCsv()">Export CSV</button>
+      <button class="btn ghost" onclick="downloadBackup()">Backup</button>
     </div>
     <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
 }
@@ -936,6 +941,67 @@ async function downloadBackup(){
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     toast('Backup downloaded');
   }catch(e){ toast(e.message); }
+}
+async function exportCsv(){
+  try{
+    const res=await fetch('/api/owner/export.csv',{headers:{Authorization:'Bearer '+TOKEN}});
+    if(!res.ok) throw new Error('Export failed');
+    const blob=await res.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download=`goelektrik-accounting-${new Date().toISOString().slice(0,10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    toast('CSV downloaded');
+  }catch(e){ toast(e.message); }
+}
+let INVOICES=null;
+async function openInvoices(){
+  openModal(`<h3>Invoices</h3><p class="desc">Loading…</p>`);
+  try{ INVOICES=await api('GET','/api/owner/invoices'); }
+  catch(e){ openModal(`<h3>Invoices</h3><p class="desc" style="color:var(--out)">${esc(e.message)}</p><div class="row"><button class="btn" onclick="closeModal()">Close</button></div>`); return; }
+  const {period,items}=INVOICES;
+  const body = items.length ? items.map((it,i)=>`
+    <div class="inv-row">
+      <div>
+        <div class="inv-who">${esc(it.tenant)} · ${esc(it.room)}</div>
+        <div class="inv-sub">Rent ${idr(it.rent)} ${it.rent_due>0?`· <span style="color:var(--out)">${idr(it.rent_due)} due</span>`:'· <span style="color:#1a7f5a">paid</span>'} · ${it.kwh_used} ${esc(it.unit)} used</div>
+      </div>
+      <button class="btn sm ghost" onclick="printInvoice(${i})">Print</button>
+    </div>`).join('') : `<div class="hint" style="padding:8px 0">No active tenants to invoice this month.</div>`;
+  openModal(`
+    <h3>Invoices — ${esc(period)}</h3>
+    <p class="desc">Each tenant's bill for this month. Electricity is prepaid via top-ups, so the amount due is the rent; usage is shown for reference. Tap Print to give a tenant their bill.</p>
+    ${body}
+    <div class="row"><button class="btn primary" onclick="closeModal()">Done</button></div>`);
+}
+function printInvoice(i){
+  const it=INVOICES&&INVOICES.items[i]; if(!it) return;
+  const owner=esc(INVOICES.owner_name||'GoElektrik Power');
+  const period=esc(INVOICES.period);
+  const line=(a,b)=>`<tr><td>${a}</td><td style="text-align:right">${b}</td></tr>`;
+  const html=`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${esc(it.tenant)} ${period}</title>
+    <style>body{font-family:system-ui,Arial,sans-serif;color:#111;max-width:520px;margin:32px auto;padding:0 20px}
+    h1{font-size:20px;margin:0 0 2px}.muted{color:#666;font-size:13px}
+    table{width:100%;border-collapse:collapse;margin-top:20px;font-size:15px}
+    td{padding:9px 0;border-bottom:1px solid #eee}.total td{font-weight:700;font-size:17px;border-bottom:none;border-top:2px solid #111}
+    .head{margin-top:18px;font-weight:600}</style></head>
+    <body>
+      <h1>${owner}</h1>
+      <div class="muted">Invoice / Tagihan · ${period}</div>
+      <div class="head">Billed to: ${esc(it.tenant)} — ${esc(it.room)}</div>
+      <table>
+        ${line('Rent / Sewa ('+period+')', idr(it.rent))}
+        ${it.rent_paid>0?line('Paid / Dibayar', '− '+idr(it.rent_paid)):''}
+        ${line('Electricity used this month (prepaid)', it.kwh_used+' '+esc(it.unit))}
+        ${line('Electricity top-ups this month', idr(it.topups))}
+        <tr class="total"><td>Amount due / Jumlah tagihan</td><td style="text-align:right">${idr(it.rent_due)}</td></tr>
+      </table>
+      <p class="muted" style="margin-top:24px">Electricity is prepaid — top up any time via the tenant app. Terima kasih!</p>
+    </body></html>`;
+  const w=window.open('','_blank');
+  if(!w){ toast('Allow pop-ups to print'); return; }
+  w.document.write(html); w.document.close(); w.focus();
+  setTimeout(()=>{ try{ w.print(); }catch{} }, 300);
 }
 
 /* ---------------- Payment (QRIS + bank) ---------------- */
