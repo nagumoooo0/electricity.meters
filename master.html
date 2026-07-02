@@ -124,7 +124,7 @@
     <button class="link" onclick="logout()">Sign out</button>
   </header>
   <main>
-    <div class="toolbar"><h2>Owners</h2><button class="btn primary sm" onclick="openAddOwner()">+ Add owner</button></div>
+    <div class="toolbar"><h2>Owners</h2><div style="display:flex;gap:8px"><button class="btn sm" onclick="createDemo()">Create demo</button><button class="btn primary sm" onclick="openAddOwner()">+ Add owner</button></div></div>
     <div class="owners" id="owners"></div>
 
     <div class="toolbar" style="margin-top:30px"><h2>Backups &amp; data</h2><button class="btn sm" onclick="backupNow()">Back up now</button></div>
@@ -228,6 +228,18 @@ function toggleBackups(){
 async function backupNow(){
   try{ await api('POST','/api/super/backups/now'); toast('Snapshot saved'); loadBackups(); }
   catch(e){ toast(e.message); }
+}
+async function createDemo(){
+  if(!confirm('Create a demo account with sample rooms and tenants? You can show it to a prospective landlord, then delete it when done.')) return;
+  try{
+    const r=await api('POST','/api/super/demo');
+    load();
+    openModal(`
+      <h3>Demo account ready</h3>
+      <p class="desc">A sample kos with 4 rooms and 3 tenants. Open its console from the owners list to show it off, then delete it when you're done.</p>
+      <div class="cred">Username: <b>${esc(r.username)}</b><br>Password: <b>${esc(r.password)}</b></div>
+      <div class="row"><button class="btn primary" onclick="closeModal()">Got it</button></div>`);
+  }catch(e){ toast(e.message); }
 }
 async function downloadBackup(name){
   try{
