@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Listrik Saya — GoElektrik Power</title>
+<title>Listrik Saya — Sera</title>
 <link rel="manifest" href="/manifest-tenant.webmanifest" />
 <meta name="theme-color" content="#0e1726" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -205,7 +205,7 @@
       <div id="recentList"></div>
     </div>
 
-    <div class="foot">GoElektrik Power</div>
+    <div class="foot">Sera</div>
   </div>
 </div>
 
@@ -222,6 +222,7 @@ const T={
     powered:"Listrik aktif",low:"Listrik menipis",out:"Listrik habis",noUsage:"Belum ada pemakaian",
     outTitle:"Listrik Anda habis",outBody:"Silakan top up ke pemilik kos agar listrik menyala kembali.",
     lowTitle:"Listrik menipis",lowBody:"Segera top up agar listrik tidak terputus.",
+    emergency:"🌙 Listrik darurat",emergTitle:"Mode darurat malam aktif",emergBody:"Saldo Anda habis, tapi listrik tetap menyala sementara di malam hari. Segera top up ya — otomatis dilunasi dari isi ulang berikutnya.",
     wrong:"Username atau kode salah",ended:"Masa sewa sudah berakhir",cantReach:"Tidak dapat terhubung ke server",
     fill:"Isi username dan kode",
     topup:"Isi Listrik",close:"Tutup",
@@ -243,6 +244,7 @@ const T={
     powered:"Power on",low:"Running low",out:"Out of power",noUsage:"No usage yet",
     outTitle:"Your electricity has run out",outBody:"Please top up with your owner to switch the power back on.",
     lowTitle:"Running low",lowBody:"Top up soon so your power isn't cut off.",
+    emergency:"🌙 Emergency power",emergTitle:"Night emergency power on",emergBody:"Your balance is empty, but the power is staying on for tonight. Please top up soon — it's repaid automatically from your next top-up.",
     wrong:"Wrong username or code",ended:"This rental has ended",cantReach:"Can't reach the server",
     fill:"Enter username and code",
     topup:"Top Up",close:"Close",
@@ -423,11 +425,13 @@ function paint(d){
   const cb=$('#contactBtn'); if(cb) cb.style.display = d.owner_phone ? '' : 'none';
 
   const hero=$('#hero'), ring=$('#ring'), alertBox=$('#alert');
-  hero.className='hero s-'+d.status;
-  ring.className='ring '+(d.status==='out'?'empty':(d.power_on?'powered':''));
-  $('#stateText').textContent= d.status==='out'?tr('out'):(d.status==='low'?tr('low'):tr('powered'));
+  const emerg=!!d.emergency; // balance empty but power kept on by the night reserve
+  hero.className='hero '+(emerg?'s-low':'s-'+d.status);
+  ring.className='ring '+(emerg?'powered':(d.status==='out'?'empty':(d.power_on?'powered':'')));
+  $('#stateText').textContent= emerg?tr('emergency'):(d.status==='out'?tr('out'):(d.status==='low'?tr('low'):tr('powered')));
 
-  if(d.status==='out'){ alertBox.className='alert out show'; alertBox.innerHTML=`<b>${tr('outTitle')}</b>${tr('outBody')}`; }
+  if(emerg){ alertBox.className='alert low show'; alertBox.innerHTML=`<b>${tr('emergTitle')}</b>${tr('emergBody')}`; }
+  else if(d.status==='out'){ alertBox.className='alert out show'; alertBox.innerHTML=`<b>${tr('outTitle')}</b>${tr('outBody')}`; }
   else if(d.status==='low'){ alertBox.className='alert low show'; alertBox.innerHTML=`<b>${tr('lowTitle')}</b>${tr('lowBody')}`; }
   else alertBox.className='alert';
 
