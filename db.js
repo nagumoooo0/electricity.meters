@@ -145,6 +145,10 @@ addColumn("owners", "bank_account_number TEXT"); // account number for transfers
 addColumn("owners", "bank_account_name TEXT");   // account holder name
 addColumn("owners", "phone TEXT");                // owner WhatsApp/phone for tenant contact
 addColumn("owners", "cost_per_kwh REAL");         // what the owner pays PLN, for profit calc
+addColumn("owners", "grace_enabled INTEGER DEFAULT 1"); // night emergency reserve on/off
+addColumn("owners", "grace_kwh REAL DEFAULT 2");        // emergency kWh allowed after 0 at night
+addColumn("owners", "grace_start INTEGER DEFAULT 22");  // night window start hour (local)
+addColumn("owners", "grace_end INTEGER DEFAULT 6");     // night window end hour (local)
 addColumn("tenants", "deposit REAL");             // security deposit held
 addColumn("rooms", "device_online INTEGER");      // 1/0 last-known device reachability
 addColumn("rooms", "device_seen_at TEXT");        // when the device last responded
