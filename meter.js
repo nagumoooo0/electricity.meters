@@ -17,6 +17,29 @@ import { getDeviceStatus, sendCommand, isTuyaConfigured, credsForOwner } from ".
 const INTERVAL_MS = Number(process.env.METER_INTERVAL_MS || 60_000);
 const LOW_BALANCE_KWH = Number(process.env.LOW_BALANCE_KWH || 5);
 
+// Night emergency reserve: figure out the local hour (default WIB) so the
+// "don't cut power in the middle of the night" window is correct for Indonesia.
+const TZ = process.env.TZ_NAME || "Asia/Jakarta";
+function localHour() {
+  try {
+    const h = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hour12: false }).format(new Date());
+    return parseInt(h, 10) % 24;
+  } catch { return new Date().getHours(); }
+}
+function isNightWindow(start, end) {
+  const h = localHour();
+  return start <= end ? (h >= start && h < end) : (h >= start || h < end); // handles wrap past midnight
+}
+// How many kWh a room may go "negative" right now (0 unless it's night and grace is on).
+function graceReserve(owner) {
+  if (!owner || owner.grace_enabled === 0) return 0;
+  const kwh = owner.grace_kwh == null ? 2 : Number(owner.grace_kwh);
+  if (!(kwh > 0)) return 0;
+  const start = owner.grace_start == null ? 22 : Number(owner.grace_start);
+  const end = owner.grace_end == null ? 6 : Number(owner.grace_end);
+  return isNightWindow(start, end) ? kwh : 0;
+}
+
 function readEnergyFromStatus(status, code) {
   const dp = status.find((d) => d.code === code);
   return dp ? Number(dp.value) : null;
@@ -77,6 +100,12 @@ async function processRoom(room, degradedNow) {
   // device answered with a valid reading -> it's online
   db.prepare("UPDATE rooms SET device_online = 1, device_seen_at = ? WHERE id = ?").run(now(), room.id);
 
+  // Night emergency reserve: at night the balance may dip a little below zero so a
+  // tenant isn't plunged into darkness at 2am. The small negative is "debt" that the
+  // next top-up repays automatically (top-ups add to the balance).
+  const owner = db.prepare("SELECT grace_enabled, grace_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(room.owner_id);
+  const reserve = graceReserve(owner); // 0 by day, a few kWh during the night window
+
   let used = 0;
   if (room.last_reading !== null && room.last_reading !== undefined) {
     const delta = raw - room.last_reading;
@@ -90,14 +119,16 @@ async function processRoom(room, degradedNow) {
     }
   }
 
-  // ---- race-safe balance update ----
-  // There was a network read (await) above. A top-up could have landed in that
-  // gap. So we DON'T write a stale "balance - used" (that would erase the top-up).
-  // Instead we apply a RELATIVE decrement in SQL, which composes correctly with a
-  // concurrent top-up doing "balance + amount". Then we re-read the fresh value.
+  // ---- race-safe balance update, with a night floor ----
+  // A top-up could have landed during the network read above, so we stay RELATIVE
+  // to balance_kwh in SQL (composes with "balance + amount"). The floor is 0 by day
+  // and -reserve at night. MAX( MIN(balance, floor), balance - used ):
+  //   • fresh usage can't push below the floor
+  //   • existing debt is never erased, credit is never gifted (the MIN term)
+  const floor = -reserve;
   db.prepare(
-    "UPDATE rooms SET balance_kwh = MAX(0, balance_kwh - ?), last_reading = ? WHERE id = ?"
-  ).run(used, raw, room.id);
+    "UPDATE rooms SET balance_kwh = MAX(MIN(balance_kwh, ?), balance_kwh - ?), last_reading = ? WHERE id = ?"
+  ).run(floor, used, raw, room.id);
 
   const fresh = db.prepare("SELECT balance_kwh, is_on FROM rooms WHERE id = ?").get(room.id);
   const balance = fresh.balance_kwh;
@@ -114,7 +145,9 @@ async function processRoom(room, degradedNow) {
   }
 
   // ---- relay control ----
-  const shouldBeOn = balance > 0 && (!tenant || tenant.status === "active");
+  // Cut only when past the reserve floor; at night the floor is below zero, so
+  // power stays on into the emergency reserve instead of dying at midnight.
+  const shouldBeOn = balance > -reserve && (!tenant || tenant.status === "active");
   if (shouldBeOn && !fresh.is_on) {
     db.prepare("UPDATE rooms SET is_on = 1 WHERE id = ?").run(room.id);
     setRoomSwitch(room, true);
