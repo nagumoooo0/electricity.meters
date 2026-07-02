@@ -3,14 +3,14 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>GoElektrik Power — Control Room</title>
+<title>Sera — Control Room</title>
 <link rel="manifest" href="/manifest-owner.webmanifest" />
 <meta name="theme-color" content="#0e1726" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="GoElektrik" />
+<meta name="apple-mobile-web-app-title" content="Sera" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -123,6 +123,7 @@
   .pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
   .pill.on{background:#dcfce7;color:#047857} .pill.off{background:#eef1f4;color:var(--off)}
   .pill.offline{background:#fef2f2;color:#b91c1c;margin-left:6px}
+  .pill.emergency{background:#eef2ff;color:#4338ca;margin-left:6px}
 
   .balance{margin:12px 0 4px}
   .balance .v{font-family:"Space Grotesk";font-weight:700;font-size:34px;line-height:1}
@@ -252,7 +253,7 @@
   <div class="auth">
     <div class="logo">
       <svg class="bolt" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13.5H11l-1.5 8.5L20 9.5h-6.5L13 2z"/></svg>
-      <div><h1>GoElektrik Power</h1><p class="sub" id="authSub">Owner sign in</p></div>
+      <div><h1>Sera</h1><p class="sub" id="authSub">Owner sign in</p></div>
     </div>
     <label for="u">Username</label>
     <input id="u" autocomplete="username" />
@@ -270,7 +271,7 @@
 <div id="appView" style="display:none">
   <header>
     <svg class="bolt" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13.5H11l-1.5 8.5L20 9.5h-6.5L13 2z"/></svg>
-    <div class="brand">GoElektrik Power<small>Control Room</small></div>
+    <div class="brand">Sera<small>Control Room</small></div>
     <div class="spacer"></div>
     <span class="who" id="who"></span>
     <button class="link-btn" onclick="logout()">Sign out</button>
@@ -451,6 +452,7 @@ function roomCard(r){
       <div class="top">
         <h3 class="name">${u.icon||'⚡'} ${esc(r.name)}</h3>
         <span class="pill ${r.is_on?'on':'off'}">${r.is_on?onWord:offWord}</span>
+        ${r.emergency?`<span class="pill emergency" title="Out of balance, but power kept on by the night reserve">🌙 Emergency</span>`:''}
         ${r.tuya_device_id&&r.device_online===0?`<span class="pill offline" title="Device not responding">⚠ Offline</span>`:''}
       </div>
       <div class="balance"><span class="v num">${kwh(r.balance_kwh)}</span><span class="u">${esc(unit)} left</span></div>
@@ -579,7 +581,7 @@ async function submitTenant(roomId){
 function loginLink(username, code){ return `${location.origin}/tenant?u=${encodeURIComponent(username)}&c=${encodeURIComponent(code)}`; }
 function loginShareModal(name, username, code, isNew){
   const link=loginLink(username, code);
-  const wa=encodeURIComponent(`Halo ${name}! Ini akun listrik kamar Anda di GoElektrik Power.\n\nCukup ketuk link ini untuk masuk (tanpa ketik apa-apa):\n${link}\n\n(Atau login manual — Username: ${username}, Kode: ${code})\n\nCek sisa listrik & top up kapan saja. Terima kasih!`);
+  const wa=encodeURIComponent(`Halo ${name}! Ini akun listrik kamar Anda di Sera.\n\nCukup ketuk link ini untuk masuk (tanpa ketik apa-apa):\n${link}\n\n(Atau login manual — Username: ${username}, Kode: ${code})\n\nCek sisa listrik & top up kapan saja. Terima kasih!`);
   openModal(`
     <h3>${isNew?'Login created':'New login'} for ${esc(name)}</h3>
     <p class="desc">Send this on WhatsApp — ${esc(name)} just taps the link to open their app, no typing needed. The code is shown once, so send it now.</p>
@@ -803,7 +805,7 @@ async function refreshReqBadge(){
     if(b){ if(pending>0){ b.textContent=pending; b.style.display='inline-flex'; } else b.style.display='none'; }
     if(prevPending!=null && pending>prevPending && 'Notification' in window && Notification.permission==='granted'){
       const n=pending-prevPending;
-      try{ new Notification('GoElektrik Power', { body:`${n} new payment ${n>1?'proofs':'proof'} waiting for your review.` }); }catch{}
+      try{ new Notification('Sera', { body:`${n} new payment ${n>1?'proofs':'proof'} waiting for your review.` }); }catch{}
     }
     prevPending=pending; PENDING_REQ=pending;
     if(typeof updateSummary==='function') updateSummary();
@@ -937,7 +939,7 @@ async function downloadBackup(){
     const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
     const a=document.createElement('a');
-    a.href=url; a.download=`goelektrik-backup-${new Date().toISOString().slice(0,10)}.json`;
+    a.href=url; a.download=`sera-backup-${new Date().toISOString().slice(0,10)}.json`;
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     toast('Backup downloaded');
   }catch(e){ toast(e.message); }
@@ -949,7 +951,7 @@ async function exportCsv(){
     const blob=await res.blob();
     const url=URL.createObjectURL(blob);
     const a=document.createElement('a');
-    a.href=url; a.download=`goelektrik-accounting-${new Date().toISOString().slice(0,10)}.csv`;
+    a.href=url; a.download=`sera-accounting-${new Date().toISOString().slice(0,10)}.csv`;
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     toast('CSV downloaded');
   }catch(e){ toast(e.message); }
@@ -976,7 +978,7 @@ async function openInvoices(){
 }
 function printInvoice(i){
   const it=INVOICES&&INVOICES.items[i]; if(!it) return;
-  const owner=esc(INVOICES.owner_name||'GoElektrik Power');
+  const owner=esc(INVOICES.owner_name||'Sera');
   const period=esc(INVOICES.period);
   const line=(a,b)=>`<tr><td>${a}</td><td style="text-align:right">${b}</td></tr>`;
   const html=`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${esc(it.tenant)} ${period}</title>
@@ -1031,6 +1033,17 @@ async function openPaymentSetup(){
     <div style="border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px"></div>
     <label>Your PLN electricity cost <span class="hint">(Rp per kWh — used to show your profit; optional)</span></label>
     <input id="p_cost" inputmode="numeric" placeholder="e.g. 1500" value="${esc(p.cost_per_kwh||'')}" />
+    <div style="border-top:1px solid var(--line);margin:16px 0 0;padding-top:14px"></div>
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+      <input type="checkbox" id="p_grace" ${(p.grace_enabled==null||p.grace_enabled)?'checked':''} style="width:auto" />
+      Night emergency reserve
+    </label>
+    <p class="hint" style="margin:4px 0 8px">If a tenant hits 0 kWh late at night, keep the power on with a small reserve so they're not left in the dark. It's repaid automatically from their next top-up.</p>
+    <div style="display:flex;gap:8px">
+      <div style="flex:1"><label>Reserve (kWh)</label><input id="p_gkwh" type="number" inputmode="decimal" value="${esc(p.grace_kwh==null?2:p.grace_kwh)}" /></div>
+      <div style="flex:1"><label>From (hour)</label><input id="p_gstart" type="number" min="0" max="23" value="${esc(p.grace_start==null?22:p.grace_start)}" /></div>
+      <div style="flex:1"><label>To (hour)</label><input id="p_gend" type="number" min="0" max="23" value="${esc(p.grace_end==null?6:p.grace_end)}" /></div>
+    </div>
     <label style="margin-top:14px">Note to tenants (optional)</label>
     <input id="p_note" placeholder="e.g. Setelah bayar, kirim bukti ke WA 08xx" value="${esc(p.payment_note||'')}" />
     <div class="row">
@@ -1064,6 +1077,10 @@ async function savePayment(){
     bank_account_name: document.getElementById('p_acctname').value.trim(),
     phone: document.getElementById('p_phone').value.trim(),
     cost_per_kwh: document.getElementById('p_cost').value.trim(),
+    grace_enabled: document.getElementById('p_grace').checked ? 1 : 0,
+    grace_kwh: document.getElementById('p_gkwh').value,
+    grace_start: document.getElementById('p_gstart').value,
+    grace_end: document.getElementById('p_gend').value,
   };
   if(qrisRemoved) payload.qris=null;
   else if(pendingQris) payload.qris=pendingQris;
