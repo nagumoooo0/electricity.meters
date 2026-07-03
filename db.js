@@ -152,6 +152,7 @@ addColumn("owners", "grace_end INTEGER DEFAULT 6");     // night window end hour
 addColumn("tenants", "deposit REAL");             // security deposit held
 addColumn("rooms", "device_online INTEGER");      // 1/0 last-known device reachability
 addColumn("rooms", "device_seen_at TEXT");        // when the device last responded
+addColumn("rooms", "locked INTEGER DEFAULT 0");   // 1 = cut off & tamper-locked (empty balance)
 
 // Backfill: hand any unassigned rooms to the first real owner, and move the old
 // global Tuya keys onto that owner so the existing device keeps working.
