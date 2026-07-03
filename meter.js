@@ -53,6 +53,13 @@ function setRoomSwitch(room, on) {
     console.error(`[meter] switch ${on ? "ON" : "OFF"} failed for ${room.name}:`, e.message)
   );
 }
+function setChildLock(room, on) {
+  // best-effort tamper lock: locks the breaker's physical buttons so a tenant
+  // can't switch it back on by hand. Ignored gracefully if the device lacks it.
+  const creds = credsForOwner(room.owner_id);
+  if (!isTuyaConfigured(creds) || !room.tuya_device_id) return;
+  sendCommand(creds, room.tuya_device_id, "child_lock", on).catch(() => {});
+}
 
 // When Tuya looks broadly unreachable we enter "degraded mode": we keep reading,
 // but we DO NOT cut anyone's power (fail-safe). Turning power back ON is still allowed.
@@ -104,7 +111,10 @@ async function processRoom(room, degradedNow) {
   // tenant isn't plunged into darkness at 2am. The small negative is "debt" that the
   // next top-up repays automatically (top-ups add to the balance).
   const owner = db.prepare("SELECT grace_enabled, grace_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(room.owner_id);
-  const reserve = graceReserve(owner); // 0 by day, a few kWh during the night window
+  // Once a room is cut off & locked for being empty, the night reserve is NOT granted
+  // again until they top up — otherwise a tenant could just coast on free emergency
+  // power every night. Topping up (balance > 0) clears the lock further below.
+  const reserve = room.locked ? 0 : graceReserve(owner);
 
   let used = 0;
   if (room.last_reading !== null && room.last_reading !== undefined) {
@@ -133,6 +143,14 @@ async function processRoom(room, degradedNow) {
   const fresh = db.prepare("SELECT balance_kwh, is_on FROM rooms WHERE id = ?").get(room.id);
   const balance = fresh.balance_kwh;
 
+  // Paid up again -> release the lock (and the physical button-lock).
+  if (room.locked && balance > 0) {
+    db.prepare("UPDATE rooms SET locked = 0 WHERE id = ?").run(room.id);
+    room.locked = 0;
+    setChildLock(room, false);
+    console.log(`[meter] ${room.name}: topped up -> unlocked`);
+  }
+
   let status_label = "ok";
   if (balance <= 0) status_label = "out";
   else if (balance <= LOW_BALANCE_KWH) status_label = "low";
@@ -159,7 +177,12 @@ async function processRoom(room, degradedNow) {
     } else {
       db.prepare("UPDATE rooms SET is_on = 0 WHERE id = ?").run(room.id);
       setRoomSwitch(room, false);
-      console.log(`[meter] ${room.name}: balance empty -> switched off`);
+      if (!room.locked) {
+        // Empty (incl. emergency reserve used up) -> lock it off, tamper-proof.
+        db.prepare("UPDATE rooms SET locked = 1 WHERE id = ?").run(room.id);
+        setChildLock(room, true);
+      }
+      console.log(`[meter] ${room.name}: balance empty -> switched off & locked`);
     }
   }
   return "ok";
