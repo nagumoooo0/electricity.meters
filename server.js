@@ -161,6 +161,8 @@ app.post("/api/tenant/login", (req, res) => {
 // Dashboard: every room with its balance, status, and current tenant.
 app.get("/api/owner/rooms", requireOwner, (req, res) => {
   const rooms = db.prepare("SELECT * FROM rooms WHERE owner_id = ? ORDER BY id").all(req.subjectId);
+  const own = db.prepare("SELECT grace_month_kwh FROM owners WHERE id = ?").get(req.subjectId);
+  const monthCap = own && own.grace_month_kwh != null ? Number(own.grace_month_kwh) : 10;
   const data = rooms.map((r) => {
     const tenant = db
       .prepare("SELECT id, name, username, rental_start, rental_end, status, rent_amount, rent_due_day FROM tenants WHERE room_id = ? AND status = 'active'")
@@ -177,7 +179,9 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       price_per_kwh: r.price_per_kwh,
       balance_kwh: Number(Math.max(0, r.balance_kwh).toFixed(3)),
       emergency: !!r.is_on && r.balance_kwh <= 0, // on despite empty = night reserve in use
+      emergency_left: Number(Math.max(0, monthCap - (r.emerg_used || 0)).toFixed(1)),
       locked: !!r.locked, // cut off & tamper-locked for empty balance
+      buttons_locked: !!r.buttons_locked, // physical buttons child-locked (manual or auto)
       status: r.status, // ok | low | out
       is_on: !!r.is_on,
       live_power: r.live_power,
@@ -611,6 +615,7 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
   const creds = credsForOwner(req.subjectId);
   try {
     await sendCommand(creds, room.tuya_device_id, "child_lock", on);
+    db.prepare("UPDATE rooms SET buttons_locked = ? WHERE id = ?").run(on ? 1 : 0, room.id);
     res.json({ ok: true, child_lock: on });
   } catch (e) {
     res.status(502).json({ ok: false, error: "This device may not support button lock. (" + e.message + ")" });
@@ -619,7 +624,7 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
 
 /* ---------- per-owner payment (QRIS) ---------- */
 app.get("/api/owner/payment", requireOwner, (req, res) => {
-  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name, phone, cost_per_kwh, grace_enabled, grace_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(req.subjectId);
+  const o = db.prepare("SELECT qris_image, payment_note, bank_name, bank_account_number, bank_account_name, phone, cost_per_kwh, grace_enabled, grace_month_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(req.subjectId);
   res.json({
     qris: o?.qris_image || null,
     payment_note: o?.payment_note || "",
@@ -629,7 +634,7 @@ app.get("/api/owner/payment", requireOwner, (req, res) => {
     phone: o?.phone || "",
     cost_per_kwh: o?.cost_per_kwh || "",
     grace_enabled: o?.grace_enabled == null ? 1 : o.grace_enabled,
-    grace_kwh: o?.grace_kwh == null ? 2 : o.grace_kwh,
+    grace_month_kwh: o?.grace_month_kwh == null ? 10 : o.grace_month_kwh,
     grace_start: o?.grace_start == null ? 22 : o.grace_start,
     grace_end: o?.grace_end == null ? 6 : o.grace_end,
   });
@@ -645,7 +650,7 @@ app.post("/api/owner/payment", requireOwner, (req, res) => {
   if (cost_per_kwh !== undefined) db.prepare("UPDATE owners SET cost_per_kwh = ? WHERE id = ?").run(cost_per_kwh ? Number(cost_per_kwh) : null, req.subjectId);
   const g = req.body || {};
   if (g.grace_enabled !== undefined) db.prepare("UPDATE owners SET grace_enabled = ? WHERE id = ?").run(g.grace_enabled ? 1 : 0, req.subjectId);
-  if (g.grace_kwh !== undefined) db.prepare("UPDATE owners SET grace_kwh = ? WHERE id = ?").run(g.grace_kwh === "" ? 2 : Number(g.grace_kwh), req.subjectId);
+  if (g.grace_month_kwh !== undefined) db.prepare("UPDATE owners SET grace_month_kwh = ? WHERE id = ?").run(g.grace_month_kwh === "" ? 10 : Number(g.grace_month_kwh), req.subjectId);
   if (g.grace_start !== undefined) db.prepare("UPDATE owners SET grace_start = ? WHERE id = ?").run(g.grace_start === "" ? 22 : Number(g.grace_start), req.subjectId);
   if (g.grace_end !== undefined) db.prepare("UPDATE owners SET grace_end = ? WHERE id = ?").run(g.grace_end === "" ? 6 : Number(g.grace_end), req.subjectId);
   res.json({ ok: true });
