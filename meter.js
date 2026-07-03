@@ -26,18 +26,30 @@ function localHour() {
     return parseInt(h, 10) % 24;
   } catch { return new Date().getHours(); }
 }
+function localPeriod() {
+  // current month in local (Indonesian) time, e.g. "2026-07"
+  try {
+    const p = new Intl.DateTimeFormat("en-US", { timeZone: TZ, year: "numeric", month: "2-digit" }).formatToParts(new Date());
+    const y = p.find((x) => x.type === "year").value;
+    const m = p.find((x) => x.type === "month").value;
+    return `${y}-${m}`;
+  } catch { return new Date().toISOString().slice(0, 7); }
+}
 function isNightWindow(start, end) {
   const h = localHour();
   return start <= end ? (h >= start && h < end) : (h >= start || h < end); // handles wrap past midnight
 }
-// How many kWh a room may go "negative" right now (0 unless it's night and grace is on).
-function graceReserve(owner) {
+// How many kWh a room may go "negative" right now.
+// It's the room's REMAINING monthly emergency capacity — and only during the
+// night window (when the host can't confirm payments), only if enabled, and
+// never for a room that's already been locked off for non-payment.
+function graceReserve(owner, room, remainingMonth) {
   if (!owner || owner.grace_enabled === 0) return 0;
-  const kwh = owner.grace_kwh == null ? 2 : Number(owner.grace_kwh);
-  if (!(kwh > 0)) return 0;
+  if (room.locked) return 0;
   const start = owner.grace_start == null ? 22 : Number(owner.grace_start);
   const end = owner.grace_end == null ? 6 : Number(owner.grace_end);
-  return isNightWindow(start, end) ? kwh : 0;
+  if (!isNightWindow(start, end)) return 0;
+  return Math.max(0, remainingMonth);
 }
 
 function readEnergyFromStatus(status, code) {
@@ -56,9 +68,12 @@ function setRoomSwitch(room, on) {
 function setChildLock(room, on) {
   // best-effort tamper lock: locks the breaker's physical buttons so a tenant
   // can't switch it back on by hand. Ignored gracefully if the device lacks it.
+  // On success we record the state so the dashboard can show a 🔒 badge.
   const creds = credsForOwner(room.owner_id);
   if (!isTuyaConfigured(creds) || !room.tuya_device_id) return;
-  sendCommand(creds, room.tuya_device_id, "child_lock", on).catch(() => {});
+  sendCommand(creds, room.tuya_device_id, "child_lock", on)
+    .then(() => db.prepare("UPDATE rooms SET buttons_locked = ? WHERE id = ?").run(on ? 1 : 0, room.id))
+    .catch(() => {});
 }
 
 // When Tuya looks broadly unreachable we enter "degraded mode": we keep reading,
@@ -110,12 +125,21 @@ async function processRoom(room, degradedNow) {
   // Night emergency reserve: at night the balance may dip a little below zero so a
   // tenant isn't plunged into darkness at 2am. The small negative is "debt" that the
   // next top-up repays automatically (top-ups add to the balance).
-  const owner = db.prepare("SELECT grace_enabled, grace_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(room.owner_id);
-  // Once a room is cut off & locked for being empty, the night reserve is NOT granted
-  // again until they top up — otherwise a tenant could just coast on free emergency
-  // power every night. Topping up (balance > 0) clears the lock further below.
-  const reserve = room.locked ? 0 : graceReserve(owner);
+  const owner = db.prepare("SELECT grace_enabled, grace_month_kwh, grace_start, grace_end FROM owners WHERE id = ?").get(room.owner_id);
 
+  // Monthly emergency capacity: each room gets up to N kWh of emergency power per
+  // month (default 10). Topping up re-arms the emergency; the monthly cap is the
+  // hard limit so nobody can coast on free night power every day.
+  const period = localPeriod();
+  if ((room.emerg_period || "") !== period) {
+    db.prepare("UPDATE rooms SET emerg_used = 0, emerg_period = ? WHERE id = ?").run(period, room.id);
+    room.emerg_used = 0; room.emerg_period = period;
+  }
+  const monthCap = owner && owner.grace_month_kwh != null ? Number(owner.grace_month_kwh) : 10;
+  const remainingMonth = Math.max(0, monthCap - (room.emerg_used || 0));
+  const reserve = graceReserve(owner, room, remainingMonth); // 0 by day; remaining capacity at night
+
+  const prevBal = Number(room.balance_kwh) || 0;
   let used = 0;
   if (room.last_reading !== null && room.last_reading !== undefined) {
     const delta = raw - room.last_reading;
@@ -142,6 +166,15 @@ async function processRoom(room, degradedNow) {
 
   const fresh = db.prepare("SELECT balance_kwh, is_on FROM rooms WHERE id = ?").get(room.id);
   const balance = fresh.balance_kwh;
+
+  // Any increase in "debt" (balance below zero) is emergency power — count it
+  // against this month's capacity.
+  const debtBefore = Math.max(0, -prevBal);
+  const debtAfter = Math.max(0, -balance);
+  const emergDrawn = debtAfter - debtBefore;
+  if (emergDrawn > 0) {
+    db.prepare("UPDATE rooms SET emerg_used = COALESCE(emerg_used,0) + ? WHERE id = ?").run(emergDrawn, room.id);
+  }
 
   // Paid up again -> release the lock (and the physical button-lock).
   if (room.locked && balance > 0) {
