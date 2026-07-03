@@ -153,6 +153,10 @@ addColumn("tenants", "deposit REAL");             // security deposit held
 addColumn("rooms", "device_online INTEGER");      // 1/0 last-known device reachability
 addColumn("rooms", "device_seen_at TEXT");        // when the device last responded
 addColumn("rooms", "locked INTEGER DEFAULT 0");   // 1 = cut off & tamper-locked (empty balance)
+addColumn("rooms", "buttons_locked INTEGER DEFAULT 0"); // 1 = physical buttons currently child-locked
+addColumn("rooms", "emerg_used REAL DEFAULT 0");  // emergency kWh drawn this month
+addColumn("rooms", "emerg_period TEXT");          // which month emerg_used counts for (YYYY-MM)
+addColumn("owners", "grace_month_kwh REAL DEFAULT 10"); // monthly emergency capacity per room
 
 // Backfill: hand any unassigned rooms to the first real owner, and move the old
 // global Tuya keys onto that owner so the existing device keeps working.
