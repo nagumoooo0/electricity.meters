@@ -177,6 +177,7 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       price_per_kwh: r.price_per_kwh,
       balance_kwh: Number(Math.max(0, r.balance_kwh).toFixed(3)),
       emergency: !!r.is_on && r.balance_kwh <= 0, // on despite empty = night reserve in use
+      locked: !!r.locked, // cut off & tamper-locked for empty balance
       status: r.status, // ok | low | out
       is_on: !!r.is_on,
       live_power: r.live_power,
