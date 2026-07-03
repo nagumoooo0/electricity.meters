@@ -124,6 +124,7 @@
   .pill.on{background:#dcfce7;color:#047857} .pill.off{background:#eef1f4;color:var(--off)}
   .pill.offline{background:#fef2f2;color:#b91c1c;margin-left:6px}
   .pill.emergency{background:#eef2ff;color:#4338ca;margin-left:6px}
+  .pill.locked{background:#1f2937;color:#fff}
 
   .balance{margin:12px 0 4px}
   .balance .v{font-family:"Space Grotesk";font-weight:700;font-size:34px;line-height:1}
@@ -419,6 +420,7 @@ function render(){
 }
 function onSearch(v){ SEARCH=v; render(); }
 function statusText(r){
+  if(r.locked) return `<b>🔒 Locked</b> — device off, out of power`;
   if(r.status==='out') return `<b>Out of power</b> — relay off`;
   if(r.status==='low') return `Running low`;
   return r.is_on ? `Powered` : `Power off`;
@@ -451,7 +453,7 @@ function roomCard(r){
     <div class="body">
       <div class="top">
         <h3 class="name">${u.icon||'⚡'} ${esc(r.name)}</h3>
-        <span class="pill ${r.is_on?'on':'off'}">${r.is_on?onWord:offWord}</span>
+        <span class="pill ${r.locked?'locked':(r.is_on?'on':'off')}">${r.locked?'🔒 Locked':(r.is_on?onWord:offWord)}</span>
         ${r.emergency?`<span class="pill emergency" title="Out of balance, but power kept on by the night reserve">🌙 Emergency</span>`:''}
         ${r.tuya_device_id&&r.device_online===0?`<span class="pill offline" title="Device not responding">⚠ Offline</span>`:''}
       </div>
@@ -462,7 +464,7 @@ function roomCard(r){
       <div class="actions">
         <button class="btn sm primary" onclick="openTopup(${r.id})">Top up</button>
         <button class="btn sm" onclick="openAddKwh(${r.id})">Add ${esc(unit)}</button>
-        <button class="btn sm ghost" onclick="togglePower(${r.id}, ${r.is_on?0:1})">${r.is_on?turnOff:turnOn}</button>
+        ${(r.is_on || r.balance_kwh>0) ? `<button class="btn sm ghost" onclick="togglePower(${r.id}, ${r.is_on?0:1})">${r.is_on?turnOff:turnOn}</button>` : ''}
         ${tenantActions}
       </div>
       ${tenantHTML}
