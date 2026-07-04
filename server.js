@@ -180,6 +180,7 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       balance_kwh: Number(Math.max(0, r.balance_kwh).toFixed(3)),
       emergency: !!r.is_on && r.balance_kwh <= 0, // on despite empty = night reserve in use
       emergency_left: Number(Math.max(0, monthCap - (r.emerg_used || 0)).toFixed(1)),
+      emergency_cap: monthCap,
       locked: !!r.locked, // cut off & tamper-locked for empty balance
       buttons_locked: !!r.buttons_locked, // physical buttons child-locked (manual or auto)
       status: r.status, // ok | low | out
@@ -414,6 +415,23 @@ app.delete("/api/owner/rooms/:id", requireOwner, (req, res) => {
   res.json({ ok: true });
 });
 
+// When a payment lands and the balance goes positive, immediately release an
+// electricity-lock (auto lock from an empty balance) — power back on, buttons
+// unlocked — instead of waiting up to a minute for the next meter tick. A manual
+// tamper lock (locked=0 but buttons_locked=1) is left untouched: it's the owner's.
+function releaseIfPaid(roomId) {
+  const r = db.prepare("SELECT * FROM rooms WHERE id = ?").get(roomId);
+  if (!r || !r.locked || r.balance_kwh <= 0) return;
+  db.prepare("UPDATE rooms SET locked = 0, is_on = 1 WHERE id = ?").run(r.id);
+  const creds = credsForOwner(r.owner_id);
+  if (isTuyaConfigured(creds) && r.tuya_device_id) {
+    sendCommand(creds, r.tuya_device_id, r.switch_code, true).catch(() => {});
+    sendCommand(creds, r.tuya_device_id, "child_lock", false)
+      .then(() => db.prepare("UPDATE rooms SET buttons_locked = 0 WHERE id = ?").run(r.id))
+      .catch(() => {});
+  }
+}
+
 // Top up by money: owner records that the tenant paid X rupiah; we convert to kWh.
 app.post("/api/owner/rooms/:id/topup", requireOwner, (req, res) => {
   const room = ownerRoom(req.params.id, req.subjectId);
@@ -437,6 +455,7 @@ app.post("/api/owner/rooms/:id/topup", requireOwner, (req, res) => {
     "INSERT INTO transactions (room_id, tenant_id, type, idr_amount, kwh_amount, note, created_at) VALUES (?,?,?,?,?,?,?)"
   ).run(room.id, tenant?.id || null, "topup", idr, kwh, `Rp${idr} @ Rp${room.price_per_kwh}/kWh`, now());
 
+  releaseIfPaid(room.id);
   res.json({ ok: true, added_kwh: Number(kwh.toFixed(3)), balance_kwh: Number(fresh.balance_kwh.toFixed(3)) });
 });
 
@@ -454,6 +473,7 @@ app.post("/api/owner/rooms/:id/add-electricity", requireOwner, (req, res) => {
   db.prepare(
     "INSERT INTO transactions (room_id, type, kwh_amount, note, created_at) VALUES (?,?,?,?,?)"
   ).run(room.id, "add", kwh, req.body?.note || "Manual add", now());
+  releaseIfPaid(room.id);
   res.json({ ok: true, balance_kwh: Number(fresh.balance_kwh.toFixed(3)) });
 });
 
@@ -613,12 +633,14 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
   if (!room.tuya_device_id) return res.status(400).json({ error: "No device attached to this room" });
   const on = !!req.body?.on;
   const creds = credsForOwner(req.subjectId);
+  // Record the intent immediately so the dashboard indicator always matches the
+  // owner's action, even if the hardware command is slow or the model is quirky.
+  db.prepare("UPDATE rooms SET buttons_locked = ? WHERE id = ?").run(on ? 1 : 0, room.id);
   try {
     await sendCommand(creds, room.tuya_device_id, "child_lock", on);
-    db.prepare("UPDATE rooms SET buttons_locked = ? WHERE id = ?").run(on ? 1 : 0, room.id);
     res.json({ ok: true, child_lock: on });
   } catch (e) {
-    res.status(502).json({ ok: false, error: "This device may not support button lock. (" + e.message + ")" });
+    res.json({ ok: true, child_lock: on, warning: "Saved, but this device may not support a hardware button lock." });
   }
 });
 
@@ -905,6 +927,7 @@ app.post("/api/owner/payment-requests/:id/approve", requireOwner, (req, res) => 
     db.prepare("UPDATE rooms SET status = ? WHERE id = ?").run(fresh.balance_kwh <= low ? "low" : "ok", room.id);
     db.prepare("INSERT INTO transactions (room_id, tenant_id, type, idr_amount, kwh_amount, note, created_at) VALUES (?,?,?,?,?,?,?)")
       .run(room.id, pr.tenant_id, "topup", pr.amount, kwh, "tenant proof approved", now());
+    releaseIfPaid(room.id); // host confirmed payment -> unlock power immediately
   }
   db.prepare("UPDATE payment_requests SET status='approved', decided_at=? WHERE id=?").run(now(), pr.id);
   res.json({ ok: true });
