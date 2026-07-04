@@ -125,6 +125,13 @@
   .pill.offline{background:#fef2f2;color:#b91c1c;margin-left:6px}
   .pill.emergency{background:#eef2ff;color:#4338ca;margin-left:6px}
   .pill.locked{background:#1f2937;color:#fff}
+  .pill.buttons{background:#e0e7ff;color:#3730a3;margin-left:6px}
+  .emgauge{margin:8px 0 2px;padding:9px 11px;background:#eef2ff;border:1px solid #e0e7ff;border-radius:10px}
+  .emgauge-head{display:flex;justify-content:space-between;font-size:11.5px;color:#4338ca;font-weight:600;margin-bottom:6px}
+  .emgauge-bar{height:6px;background:#dbe1ff;border-radius:999px;overflow:hidden}
+  .emgauge-bar span{display:block;height:100%;background:#6366f1;border-radius:999px}
+  .lockstate{font-size:13px;font-weight:600;padding:8px 11px;border-radius:9px;background:#f1f5f9;color:#475569;margin-bottom:4px}
+  .lockstate.on{background:#e0e7ff;color:#3730a3}
 
   .balance{margin:12px 0 4px}
   .balance .v{font-family:"Space Grotesk";font-weight:700;font-size:34px;line-height:1}
@@ -455,12 +462,18 @@ function roomCard(r){
       <div class="top">
         <h3 class="name">${u.icon||'⚡'} ${esc(r.name)}</h3>
         <span class="pill ${r.is_on?'on':'off'}">${r.is_on?onWord:offWord}</span>
-        ${(r.buttons_locked||r.locked)?`<span class="pill locked" title="${r.locked?'Locked off for empty balance — unlocks on top-up':'Physical buttons locked — only the app can switch this device'}">🔒${r.locked?' Locked':''}</span>`:''}
-        ${r.emergency?`<span class="pill emergency" title="Out of balance, running on the night emergency reserve — ${r.emergency_left??''} kWh left this month">🌙 Emergency</span>`:''}
+        ${r.locked?`<span class="pill locked" title="Electricity locked off — out of balance. Unlocks automatically on top-up.">⚡🔒 Off</span>`:''}
+        ${r.buttons_locked?`<span class="pill buttons" title="Physical buttons locked (tamper protection) — only the app can switch this device">🔒 Buttons</span>`:''}
+        ${r.emergency?`<span class="pill emergency" title="Running on the night emergency reserve">🌙 Emergency</span>`:''}
         ${r.tuya_device_id&&r.device_online===0?`<span class="pill offline" title="Device not responding">⚠ Offline</span>`:''}
       </div>
       <div class="balance"><span class="v num">${kwh(r.balance_kwh)}</span><span class="u">${esc(unit)} left</span></div>
       <div class="statusline">${statusText(r)} · ${idr(r.price_per_kwh)}/${esc(unit)}</div>
+      ${(r.emergency || (r.emergency_cap && r.emergency_left < r.emergency_cap)) ? `
+        <div class="emgauge">
+          <div class="emgauge-head"><span>🌙 Emergency reserve</span><span>${r.emergency_left} / ${r.emergency_cap} kWh this month</span></div>
+          <div class="emgauge-bar"><span style="width:${Math.max(2,Math.min(100,(r.emergency_left/(r.emergency_cap||1))*100))}%"></span></div>
+        </div>` : ''}
       ${r.days_left!=null && r.balance_kwh>0 ? `<div class="predict">≈ ${r.days_left} days left at recent usage</div>` : (r.balance_kwh>0 ? `<div class="predict dim">learning usage…</div>` : '')}
       ${liveHTML}
       <div class="actions">
@@ -736,10 +749,11 @@ function openRoomForm(id){
     ${editing && r.tuya_device_id ? `
     <details class="adv">
       <summary>🔒 Tamper protection</summary>
+      <div class="lockstate ${r.buttons_locked?'on':''}">${r.buttons_locked?'🔒 Buttons are LOCKED':'🔓 Buttons are unlocked'}</div>
       <p class="hint" style="margin:8px 0">Lock the physical buttons on the breaker so a tenant can't switch power from the device — only this app can. (Works on devices that support child-lock.)</p>
       <div style="display:flex;gap:8px">
-        <button class="btn sm" style="flex:1" onclick="setChildLock(${id},true)">🔒 Lock buttons</button>
-        <button class="btn sm" style="flex:1" onclick="setChildLock(${id},false)">🔓 Unlock buttons</button>
+        <button class="btn sm ${r.buttons_locked?'':'primary'}" style="flex:1" onclick="setChildLock(${id},true)">🔒 Lock buttons</button>
+        <button class="btn sm ${r.buttons_locked?'primary':''}" style="flex:1" onclick="setChildLock(${id},false)">🔓 Unlock buttons</button>
       </div>
       <p class="hint" style="margin:8px 0 0">Note: the device's reset/pairing hold can't be disabled in software — mount the breaker in a lockable enclosure so tenants can't reach it.</p>
     </details>` : ''}
@@ -749,8 +763,12 @@ function openRoomForm(id){
     </div>`);
 }
 async function setChildLock(id,on){
-  try{ await api('POST',`/api/owner/rooms/${id}/childlock`,{on}); toast(on?'Buttons locked — 🔒 shown on the card':'Buttons unlocked'); loadRooms(); }
-  catch(e){ toast(e.message); }
+  try{
+    const r=await api('POST',`/api/owner/rooms/${id}/childlock`,{on});
+    toast(r&&r.warning ? r.warning : (on?'Buttons locked':'Buttons unlocked'));
+    await loadRooms();
+    openRoomForm(id); // reopen settings so the lock indicator reflects the new state
+  }catch(e){ toast(e.message); }
 }
 async function submitRoom(id){
   const payload={
