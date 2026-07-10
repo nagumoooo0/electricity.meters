@@ -77,7 +77,18 @@
   .attn-chip.low{background:#fff7ed;border-color:#fed7aa;color:#b45309}
   .attn-chip.rent{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
   .attn-chip.ok{background:rgba(26,127,90,.08);border-color:rgba(26,127,90,.25);color:#1a7f5a}
+  .attn-chip.emerg{background:#eef2ff;border-color:#c7d2fe;color:#4338ca}
   .room-search{width:100%;font:inherit;font-size:15px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);margin-bottom:14px}
+  .ostats{display:flex;gap:10px;margin-bottom:12px}
+  .ostat{flex:1;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 6px;text-align:center}
+  .ov{font-family:"Space Grotesk";font-weight:700;font-size:22px;line-height:1}
+  .ol{font-size:11px;color:var(--ink-soft);margin-top:3px;text-transform:uppercase;letter-spacing:.03em}
+  .rtabs{display:flex;gap:8px;overflow-x:auto;margin-bottom:12px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .rtabs::-webkit-scrollbar{display:none}
+  .rtab{flex:0 0 auto;font:inherit;font-size:13px;font-weight:600;padding:8px 13px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink-soft);cursor:pointer;white-space:nowrap}
+  .rtab.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .rtab-n{opacity:.6;font-weight:700;margin-left:2px}
+  .rtab.on .rtab-n{opacity:.85}
   .setup{text-align:left;margin:10px 0 16px;padding-left:20px;color:var(--ink-soft);font-size:14px;line-height:1.9}
   .setup li{margin-bottom:2px}
   .btn.sm{min-height:38px}
@@ -297,6 +308,7 @@
         <button class="btn primary sm" onclick="openRoomForm()">+ Add room</button>
       </div>
     </div>
+    <div id="roomControls"></div>
     <div class="rooms" id="rooms"></div>
   </main>
 </div>
@@ -313,6 +325,7 @@ let TOKEN = (()=>{ try{return localStorage.getItem('ge_token')||''}catch{return 
 let SETUP_MODE = false;
 let ROOMS = [];
 let SEARCH = '';
+let FILTER = 'all';
 let PENDING_REQ = 0;
 
 function saveToken(t){ TOKEN=t; try{localStorage.setItem('ge_token',t)}catch{} }
@@ -392,22 +405,31 @@ async function loadRooms(){
 function updateSummary(){
   const total=ROOMS.length;
   if(!total){ $('#summary').innerHTML=''; return; }
-  const out=ROOMS.filter(r=>r.status==='out').length;
+  const occupied=ROOMS.filter(r=>r.tenant).length;
+  const empty=total-occupied;
+  const out=ROOMS.filter(r=>r.status==='out'||r.locked).length;
   const low=ROOMS.filter(r=>r.status==='low').length;
+  const emerg=ROOMS.filter(r=>r.emergency).length;
   const overdue=ROOMS.filter(r=>r.rent&&r.rent.state==='overdue').length;
+  const stat=(v,l)=>`<div class="ostat"><div class="ov">${v}</div><div class="ol">${l}</div></div>`;
+  const stats=`<div class="ostats">${stat(total,'Rooms')}${stat(occupied,'Occupied')}${stat(empty,'Empty')}</div>`;
   const chips=[];
   if(PENDING_REQ>0) chips.push(`<button class="attn-chip proofs" onclick="openRequests()">🔔 ${PENDING_REQ} proof${PENDING_REQ>1?'s':''} to review</button>`);
-  if(out>0) chips.push(`<span class="attn-chip out">${out} out of power</span>`);
+  if(out>0) chips.push(`<span class="attn-chip out">${out} out / locked</span>`);
+  if(emerg>0) chips.push(`<span class="attn-chip emerg">🌙 ${emerg} on emergency</span>`);
   if(low>0) chips.push(`<span class="attn-chip low">${low} running low</span>`);
   if(overdue>0) chips.push(`<span class="attn-chip rent">${overdue} rent overdue</span>`);
-  $('#summary').innerHTML = chips.length
+  const attn = chips.length
     ? `<div class="attn">${chips.join('')}</div>`
-    : `<div class="attn"><span class="attn-chip ok">✓ All good — ${total} room${total>1?'s':''}, nothing needs attention</span></div>`;
+    : `<div class="attn"><span class="attn-chip ok">✓ All good — nothing needs attention</span></div>`;
+  $('#summary').innerHTML = stats + attn;
 }
+function roomAttention(r){ return r.status==='out'||r.status==='low'||r.locked||r.emergency||(r.rent&&r.rent.state==='overdue'); }
 function render(){
   updateSummary();
-  const wrap=$('#rooms');
+  const controls=$('#roomControls'), wrap=$('#rooms');
   if(!ROOMS.length){
+    controls.innerHTML='';
     wrap.innerHTML = `<div class="empty"><h3>Welcome — let's set up your building</h3>
       <ol class="setup">
         <li>Connect your Tuya account — tap <b>🔌 Connect device</b></li>
@@ -418,14 +440,26 @@ function render(){
     return;
   }
   const q=SEARCH.trim().toLowerCase();
-  let list=ROOMS.filter(r=>!q || r.name.toLowerCase().includes(q) || (r.tenant&&r.tenant.name.toLowerCase().includes(q)));
-  const pri=r=> r.status==='out'?0 : r.status==='low'?1 : (r.rent&&r.rent.state==='overdue')?2 : 3;
+  let list=ROOMS.filter(r=>{
+    if(FILTER==='occupied' && !r.tenant) return false;
+    if(FILTER==='empty' && r.tenant) return false;
+    if(FILTER==='attention' && !roomAttention(r)) return false;
+    return !q || r.name.toLowerCase().includes(q) || (r.tenant&&r.tenant.name.toLowerCase().includes(q));
+  });
+  const pri=r=> r.status==='out'||r.locked?0 : r.emergency?1 : r.status==='low'?2 : (r.rent&&r.rent.state==='overdue')?3 : 4;
   list=list.slice().sort((a,b)=>pri(a)-pri(b));
-  const searchBox = ROOMS.length>6 ? `<input class="room-search" id="roomSearch" placeholder="Search rooms or tenants…" value="${esc(SEARCH)}" oninput="onSearch(this.value)" />` : '';
-  wrap.innerHTML = searchBox + (list.length ? list.map(roomCard).join('') : `<div class="empty"><p>No rooms match “${esc(SEARCH)}”.</p></div>`);
-  if(searchBox){ const s=document.getElementById('roomSearch'); if(s){ s.focus(); s.setSelectionRange(s.value.length,s.value.length); } }
+  // controls: filter tabs + search appear once there are enough rooms to warrant them
+  const many=ROOMS.length>6;
+  const counts={all:ROOMS.length,attention:ROOMS.filter(roomAttention).length,occupied:ROOMS.filter(r=>r.tenant).length,empty:ROOMS.filter(r=>!r.tenant).length};
+  const tabDefs=[['all','All'],['attention','⚠ Attention'],['occupied','Occupied'],['empty','Empty']];
+  const tabs = many ? `<div class="rtabs">${tabDefs.map(([k,l])=>`<button class="rtab ${FILTER===k?'on':''}" onclick="onFilter('${k}')">${l} <span class="rtab-n">${counts[k]}</span></button>`).join('')}</div>` : '';
+  const searchBox = many ? `<input class="room-search" id="roomSearch" placeholder="Search rooms or tenants…" value="${esc(SEARCH)}" oninput="onSearch(this.value)" />` : '';
+  controls.innerHTML = tabs + searchBox;
+  wrap.innerHTML = list.length ? list.map(roomCard).join('') : `<div class="empty"><p>No rooms match.</p></div>`;
+  if(searchBox){ const s=document.getElementById('roomSearch'); if(s && SEARCH){ s.focus(); s.setSelectionRange(s.value.length,s.value.length); } }
 }
 function onSearch(v){ SEARCH=v; render(); }
+function onFilter(f){ FILTER=f; render(); }
 function statusText(r){
   if(r.emergency) return `<b>🌙 Emergency power</b> — ${r.emergency_left??0} kWh reserve left this month`;
   if(r.locked) return `<b>Out of power</b> — locked until top up`;

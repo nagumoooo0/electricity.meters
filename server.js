@@ -20,7 +20,33 @@ import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsFor
 import { startMeter } from "./meter.js";
 
 const app = express();
+app.set("trust proxy", 1); // Railway sits behind a proxy; needed for real client IPs
 app.use(express.json({ limit: "6mb" })); // allow uploaded QRIS images
+
+// ---- simple brute-force guard for the login endpoints ----
+// In-memory (single instance). Too many failures from one IP+username in the
+// window -> temporarily blocked. Cleared on a successful login.
+const LOGIN_MAX = Number(process.env.LOGIN_MAX_TRIES || 8);
+const LOGIN_WINDOW_MS = Number(process.env.LOGIN_WINDOW_MS || 15 * 60 * 1000);
+const loginFails = new Map();
+function loginKey(req, username) { return `${req.ip}|${(username || "").toLowerCase()}`; }
+function loginBlocked(key) {
+  const rec = loginFails.get(key);
+  if (!rec) return false;
+  if (Date.now() - rec.first > LOGIN_WINDOW_MS) { loginFails.delete(key); return false; }
+  return rec.count >= LOGIN_MAX;
+}
+function noteLoginFail(key) {
+  const rec = loginFails.get(key);
+  if (!rec || Date.now() - rec.first > LOGIN_WINDOW_MS) loginFails.set(key, { count: 1, first: Date.now() });
+  else rec.count++;
+}
+function clearLoginFails(key) { loginFails.delete(key); }
+// occasional cleanup so the map can't grow unbounded
+setInterval(() => {
+  const cutoff = Date.now() - LOGIN_WINDOW_MS;
+  for (const [k, v] of loginFails) if (v.first < cutoff) loginFails.delete(k);
+}, 30 * 60 * 1000).unref?.();
 
 // serve the two web pages straight from the repo root — no separate folder needed
 app.get("/", (_req, res) => res.sendFile("index.html", { root: "." }));
@@ -57,8 +83,18 @@ function predictDaysLeft(balance, avgDaily) {
 }
 
 // --- rent tracking: is this tenant paid up for the current month? ---
+// Uses local (Indonesian) time so the billing month flips at local midnight,
+// not 7 hours early on the server's UTC clock.
+const APP_TZ = process.env.TZ_NAME || "Asia/Jakarta";
 function currentPeriod(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: APP_TZ, year: "numeric", month: "2-digit" }).formatToParts(date);
+    const y = parts.find((p) => p.type === "year").value;
+    const m = parts.find((p) => p.type === "month").value;
+    return `${y}-${m}`;
+  } catch {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  }
 }
 function rentStatus(tenant) {
   if (!tenant || !tenant.rent_amount) return null; // rent not set for this tenant
@@ -135,22 +171,32 @@ app.post("/api/owner/setup", (req, res) => {
 // ---------- owner login ----------
 app.post("/api/owner/login", (req, res) => {
   const { username, password } = req.body || {};
+  const key = loginKey(req, username);
+  if (loginBlocked(key)) return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
   const owner = db
     .prepare("SELECT * FROM owners WHERE username = ? AND COALESCE(is_super,0) = 0")
     .get(username);
-  if (!owner || !verify(password, owner.pass_hash))
+  if (!owner || !verify(password, owner.pass_hash)) {
+    noteLoginFail(key);
     return res.status(401).json({ error: "Wrong username or password" });
+  }
+  clearLoginFails(key);
   res.json({ token: createSession("owner", owner.id), username });
 });
 
 // ---------- tenant login ----------
 app.post("/api/tenant/login", (req, res) => {
   const { username, code } = req.body || {};
+  const key = loginKey(req, username);
+  if (loginBlocked(key)) return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
   const tenant = db.prepare("SELECT * FROM tenants WHERE username = ?").get(username);
-  if (!tenant || !verify(code, tenant.access_hash))
+  if (!tenant || !verify(code, tenant.access_hash)) {
+    noteLoginFail(key);
     return res.status(401).json({ error: "Wrong username or code" });
+  }
   if (tenant.status !== "active")
     return res.status(403).json({ error: "This rental has ended" });
+  clearLoginFails(key);
   res.json({ token: createSession("tenant", tenant.id), name: tenant.name });
 });
 
@@ -438,6 +484,8 @@ app.post("/api/owner/rooms/:id/topup", requireOwner, (req, res) => {
   if (!room) return res.status(404).json({ error: "Room not found" });
   const idr = Number(req.body?.idr_amount);
   if (!idr || idr <= 0) return res.status(400).json({ error: "idr_amount required" });
+  if (!room.price_per_kwh || room.price_per_kwh <= 0)
+    return res.status(400).json({ error: "Set a price per kWh for this room first (Room settings)." });
 
   const kwh = idr / room.price_per_kwh;
   const tenant = db
@@ -962,9 +1010,14 @@ app.post("/api/super/setup", (req, res) => {
 
 app.post("/api/super/login", (req, res) => {
   const { username, password } = req.body || {};
+  const key = loginKey(req, "super:" + (username || ""));
+  if (loginBlocked(key)) return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
   const su = db.prepare("SELECT * FROM owners WHERE username = ? AND is_super = 1").get(username);
-  if (!su || !verify(password, su.pass_hash))
+  if (!su || !verify(password, su.pass_hash)) {
+    noteLoginFail(key);
     return res.status(401).json({ error: "Wrong username or password" });
+  }
+  clearLoginFails(key);
   res.json({ token: createSession("super", su.id), username });
 });
 

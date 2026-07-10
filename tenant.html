@@ -357,7 +357,10 @@ async function api(method,path,body){
   try{ res=await fetch(path,{method,headers:{'Content-Type':'application/json',...(TOKEN?{Authorization:'Bearer '+TOKEN}:{})},body:body?JSON.stringify(body):undefined}); }
   catch{ throw new Error(tr('cantReach')); }
   let data={}; try{data=await res.json()}catch{}
-  if(res.status===401){ logout(); showErr(tr('ended')); throw new Error(tr('ended')); }
+  if(res.status===401){
+    if(TOKEN){ logout(); showErr(tr('ended')); throw new Error(tr('ended')); } // session ended (e.g. checked out)
+    throw new Error(data.error||tr('wrong')); // a login attempt with wrong credentials
+  }
   if(!res.ok) throw new Error(data.error||'Error');
   return data;
 }
@@ -371,7 +374,7 @@ async function doLogin(){
     const r=await api('POST','/api/tenant/login',{username,code});
     TOKEN=r.token; try{localStorage.setItem('ge_tenant_token',TOKEN)}catch{}
     enterHome();
-  }catch(e){ showErr(e.message===tr('ended')?tr('ended'):tr('wrong')); }
+  }catch(e){ const m=e.message||''; showErr(/too many/i.test(m)?m:(m===tr('ended')?tr('ended'):tr('wrong'))); }
   finally{ $('#loginBtn').disabled=false; }
 }
 function logout(){
