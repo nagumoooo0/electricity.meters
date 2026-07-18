@@ -149,6 +149,8 @@ addColumn("owners", "grace_enabled INTEGER DEFAULT 1"); // night emergency reser
 addColumn("owners", "grace_kwh REAL DEFAULT 2");        // emergency kWh allowed after 0 at night
 addColumn("owners", "grace_start INTEGER DEFAULT 22");  // night window start hour (local)
 addColumn("owners", "grace_end INTEGER DEFAULT 6");     // night window end hour (local)
+addColumn("owners", "totp_secret TEXT");                // 2FA (authenticator) secret
+addColumn("owners", "totp_enabled INTEGER DEFAULT 0");  // 1 = 2FA required at login
 addColumn("tenants", "deposit REAL");             // security deposit held
 addColumn("rooms", "device_online INTEGER");      // 1/0 last-known device reachability
 addColumn("rooms", "device_seen_at TEXT");        // when the device last responded
