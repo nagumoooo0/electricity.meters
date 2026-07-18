@@ -24,6 +24,10 @@ const app = express();
 app.set("trust proxy", 1); // Railway sits behind a proxy; needed for real client IPs
 app.use(express.json({ limit: "6mb" })); // allow uploaded QRIS images
 
+// Build marker so the master console can tell whether the latest server is live.
+const SERA_BUILD = "2026-07-18-2fa-security";
+app.get("/api/version", (_req, res) => res.json({ build: SERA_BUILD, features: ["2fa", "security"] }));
+
 // ---- simple brute-force guard for the login endpoints ----
 // In-memory (single instance). Too many failures from one IP+username in the
 // window -> temporarily blocked. Cleared on a successful login.
