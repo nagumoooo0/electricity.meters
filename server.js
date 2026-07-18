@@ -18,6 +18,7 @@ import {
 } from "./auth.js";
 import { sendCommand, getDeviceStatus, getDeviceInfo, isTuyaConfigured, credsForOwner, listDevices, deviceKind } from "./tuya.js";
 import { startMeter } from "./meter.js";
+import { generateSecret, verifyTotp, otpauthURL } from "./totp.js";
 
 const app = express();
 app.set("trust proxy", 1); // Railway sits behind a proxy; needed for real client IPs
@@ -156,16 +157,10 @@ app.get("/sw.js", (_q, res) => res.type("application/javascript").send(SW));
 
 // ---------- one-time owner setup ----------
 // Call this once to create the landlord login. After that it's locked.
-app.post("/api/owner/setup", (req, res) => {
-  const existing = db.prepare("SELECT COUNT(*) AS n FROM owners").get();
-  if (existing.n > 0) return res.status(403).json({ error: "Owner already exists" });
-  const { username, password } = req.body || {};
-  if (!username || !password)
-    return res.status(400).json({ error: "username and password required" });
-  db.prepare(
-    "INSERT INTO owners (username, pass_hash, created_at) VALUES (?,?,?)"
-  ).run(username, hash(password), now());
-  res.json({ ok: true });
+app.post("/api/owner/setup", (_req, res) => {
+  // Public self-signup is disabled. Owner accounts are created only by the
+  // super-admin from the master console (POST /api/super/owners).
+  return res.status(403).json({ error: "Self-signup is disabled. Ask the administrator to create your account." });
 });
 
 // ---------- owner login ----------
@@ -652,11 +647,9 @@ app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
 app.get("/api/owner/tuya/devices", requireOwner, async (req, res) => {
   const creds = credsForOwner(req.subjectId);
   if (!isTuyaConfigured(creds)) return res.status(400).json({ ok: false, error: "Connect your Tuya keys first" });
-  // which device IDs are already attached to this owner's rooms?
-  const used = new Set(
-    db.prepare("SELECT tuya_device_id FROM rooms WHERE owner_id=? AND tuya_device_id IS NOT NULL")
-      .all(req.subjectId).map((r) => r.tuya_device_id)
-  );
+  // which device IDs are already attached to this owner's rooms (and to which room)?
+  const usedRows = db.prepare("SELECT tuya_device_id, name FROM rooms WHERE owner_id=? AND tuya_device_id IS NOT NULL").all(req.subjectId);
+  const usedMap = new Map(usedRows.map((r) => [r.tuya_device_id, r.name]));
   try {
     const devices = await listDevices(creds);
     const data = devices.map((d) => ({
@@ -666,7 +659,8 @@ app.get("/api/owner/tuya/devices", requireOwner, async (req, res) => {
       category: d.category || "",
       kind: deviceKind(d.category),
       product: d.product_name || "",
-      attached: used.has(d.id),
+      attached: usedMap.has(d.id),
+      room: usedMap.get(d.id) || null,
     }));
     res.json({ ok: true, devices: data });
   } catch (e) {
@@ -1006,10 +1000,15 @@ app.post("/api/owner/payment-requests/:id/reject", requireOwner, (req, res) => {
    SUPER-ADMIN (master console) — you, above all owners
    ====================================================================== */
 
-// one-time: create the master login if none exists
+// one-time: create the master login if none exists.
+// Hardened: if SUPER_SETUP_SECRET is set (recommended), the request must include
+// a matching secret — so nobody can claim the master account on a fresh database.
 app.post("/api/super/setup", (req, res) => {
   const existing = db.prepare("SELECT COUNT(*) AS n FROM owners WHERE is_super = 1").get();
   if (existing.n > 0) return res.status(403).json({ error: "Master account already exists" });
+  const needSecret = process.env.SUPER_SETUP_SECRET;
+  if (needSecret && (req.body?.secret || "") !== needSecret)
+    return res.status(403).json({ error: "Invalid setup secret" });
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: "username and password required" });
   const taken = db.prepare("SELECT 1 FROM owners WHERE username = ?").get(username);
@@ -1020,7 +1019,7 @@ app.post("/api/super/setup", (req, res) => {
 });
 
 app.post("/api/super/login", (req, res) => {
-  const { username, password } = req.body || {};
+  const { username, password, code } = req.body || {};
   const key = loginKey(req, "super:" + (username || ""));
   if (loginBlocked(key)) return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
   const su = db.prepare("SELECT * FROM owners WHERE username = ? AND is_super = 1").get(username);
@@ -1028,8 +1027,55 @@ app.post("/api/super/login", (req, res) => {
     noteLoginFail(key);
     return res.status(401).json({ error: "Wrong username or password" });
   }
+  // Second factor: if 2FA is on, a valid authenticator code is also required.
+  if (su.totp_enabled) {
+    if (!code) return res.status(401).json({ error: "2FA code required", need_2fa: true });
+    if (!verifyTotp(su.totp_secret, code)) {
+      noteLoginFail(key);
+      return res.status(401).json({ error: "Wrong 2FA code", need_2fa: true });
+    }
+  }
   clearLoginFails(key);
-  res.json({ token: createSession("super", su.id), username });
+  res.json({ token: createSession("super", su.id), username, twofa: !!su.totp_enabled });
+});
+
+// ---- master account security: 2FA + password ----
+// Report whether 2FA is on.
+app.get("/api/super/security", requireSuper, (req, res) => {
+  const su = db.prepare("SELECT username, totp_enabled FROM owners WHERE id = ?").get(req.subjectId);
+  res.json({ username: su.username, twofa_enabled: !!su.totp_enabled });
+});
+// Begin 2FA setup: generate a secret + otpauth URL to add to the authenticator app.
+app.post("/api/super/2fa/begin", requireSuper, (req, res) => {
+  const su = db.prepare("SELECT username FROM owners WHERE id = ?").get(req.subjectId);
+  const secret = generateSecret();
+  db.prepare("UPDATE owners SET totp_secret = ?, totp_enabled = 0 WHERE id = ?").run(secret, req.subjectId);
+  res.json({ secret, otpauth_url: otpauthURL(su.username, secret) });
+});
+// Confirm the first code to turn 2FA on.
+app.post("/api/super/2fa/enable", requireSuper, (req, res) => {
+  const su = db.prepare("SELECT totp_secret FROM owners WHERE id = ?").get(req.subjectId);
+  if (!su.totp_secret) return res.status(400).json({ error: "Start 2FA setup first" });
+  if (!verifyTotp(su.totp_secret, req.body?.code)) return res.status(400).json({ error: "That code didn't match — try the current 6-digit code" });
+  db.prepare("UPDATE owners SET totp_enabled = 1 WHERE id = ?").run(req.subjectId);
+  res.json({ ok: true });
+});
+// Turn 2FA off (requires a current code so only the real owner can).
+app.post("/api/super/2fa/disable", requireSuper, (req, res) => {
+  const su = db.prepare("SELECT totp_secret, totp_enabled FROM owners WHERE id = ?").get(req.subjectId);
+  if (su.totp_enabled && !verifyTotp(su.totp_secret, req.body?.code)) return res.status(400).json({ error: "Enter your current 2FA code to turn it off" });
+  db.prepare("UPDATE owners SET totp_enabled = 0, totp_secret = NULL WHERE id = ?").run(req.subjectId);
+  res.json({ ok: true });
+});
+// Change the master password — requires the current password, and a 2FA code if enabled.
+app.post("/api/super/change-password", requireSuper, (req, res) => {
+  const { current, new_password, code } = req.body || {};
+  const su = db.prepare("SELECT pass_hash, totp_secret, totp_enabled FROM owners WHERE id = ?").get(req.subjectId);
+  if (!verify(current || "", su.pass_hash)) return res.status(401).json({ error: "Current password is wrong" });
+  if (su.totp_enabled && !verifyTotp(su.totp_secret, code)) return res.status(401).json({ error: "Enter your current 2FA code" });
+  if (!new_password || String(new_password).length < 6) return res.status(400).json({ error: "New password must be at least 6 characters" });
+  db.prepare("UPDATE owners SET pass_hash = ? WHERE id = ?").run(hash(new_password), req.subjectId);
+  res.json({ ok: true });
 });
 
 // list every owner with a quick summary
@@ -1289,6 +1335,16 @@ function restoreFromDbFile(srcPath) {
 
 app.listen(PORT, () => {
   console.log(`[server] Sera API on port ${PORT}`);
+  // Optional: provision the master account from environment secrets (most secure —
+  // no public setup needed). Set SUPER_USERNAME and SUPER_PASSWORD in Railway.
+  try {
+    const has = db.prepare("SELECT COUNT(*) n FROM owners WHERE is_super = 1").get().n;
+    if (!has && process.env.SUPER_USERNAME && process.env.SUPER_PASSWORD) {
+      db.prepare("INSERT INTO owners (username, pass_hash, is_super, created_at) VALUES (?,?,1,?)")
+        .run(process.env.SUPER_USERNAME, hash(process.env.SUPER_PASSWORD), now());
+      console.log("[server] master account provisioned from environment");
+    }
+  } catch (e) { console.error("[server] super bootstrap failed:", e.message); }
   startMeter();
   startBackups();
 });

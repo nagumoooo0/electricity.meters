@@ -282,9 +282,6 @@
     <input id="p" type="password" autocomplete="current-password" />
     <button class="btn primary" id="authBtn" onclick="doAuth()">Sign in</button>
     <div class="msg" id="authMsg"></div>
-    <div class="toggle" id="authToggle">
-      First time here? <a onclick="toggleSetup(true)">Create your owner account</a>
-    </div>
   </div>
 </div>
 
@@ -324,7 +321,6 @@
 <script>
 const $ = (s,el=document)=>el.querySelector(s);
 let TOKEN = (()=>{ try{return localStorage.getItem('ge_token')||''}catch{return ''} })();
-let SETUP_MODE = false;
 let ROOMS = [];
 let SEARCH = '';
 let FILTER = 'all';
@@ -354,17 +350,6 @@ async function api(method, path, body){
 }
 
 /* ---------------- auth ---------------- */
-function toggleSetup(on){
-  SETUP_MODE=on;
-  $('#authSub').textContent = on?'Create owner account':'Owner sign in';
-  $('#authBtn').textContent = on?'Create account':'Sign in';
-  $('#pLabel').textContent  = on?'Choose a password':'Password';
-  $('#p').setAttribute('autocomplete', on?'new-password':'current-password');
-  $('#authToggle').innerHTML = on
-    ? `Already set up? <a onclick="toggleSetup(false)">Sign in instead</a>`
-    : `First time here? <a onclick="toggleSetup(true)">Create your owner account</a>`;
-  showAuthMsg('');
-}
 function showAuthMsg(text, ok){
   const m=$('#authMsg'); m.className='msg'+(text?(ok?' ok':' err'):''); m.textContent=text;
 }
@@ -373,10 +358,6 @@ async function doAuth(){
   if(!username||!password){ showAuthMsg('Enter a username and password.'); return; }
   $('#authBtn').disabled=true;
   try{
-    if(SETUP_MODE){
-      await api('POST','/api/owner/setup',{username,password});
-      showAuthMsg('Account created. Signing you in…', true);
-    }
     const r = await api('POST','/api/owner/login',{username,password});
     saveToken(r.token);
     enterApp(r.username);

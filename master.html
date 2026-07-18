@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Master Console — GoElektrik Power</title>
+<title>Master Console — Sera</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -59,6 +59,12 @@
   .btn.xs{padding:5px 10px;font-size:12px}
   .bk-note{font-size:12px;color:var(--muted);margin-top:10px}
   .bk-empty{font-size:13px;color:var(--muted)}
+  .seccard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .secrow{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+  .sectitle{font-weight:600;font-size:14px}
+  .secsub{font-size:12.5px;color:var(--muted);margin-top:3px;max-width:60ch}
+  .secdiv{height:1px;background:var(--line);margin:16px 0}
+  .seccard input{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg,#fff);color:var(--text,#111)}
   .warnbox{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.4);border-radius:12px;padding:13px 15px;font-size:13.5px;line-height:1.5;color:var(--text)}
   .warnbox ul{margin:8px 0 0 18px;padding:0;line-height:1.8}
   .rst-err{color:#f87171;font-size:13px;min-height:16px;margin-top:10px}
@@ -108,6 +114,8 @@
     </div>
     <label>Username</label><input id="u" autocomplete="username" />
     <label>Password</label><input id="p" type="password" autocomplete="current-password" />
+    <label id="codeLabel" style="display:none">Authenticator code</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code" style="display:none" />
     <button class="btn primary" id="authBtn" onclick="doAuth()">Sign in</button>
     <div class="msg" id="authMsg"></div>
     <div class="toggle" id="authToggle">First time? <a onclick="toggleSetup(true)">Create the master account</a></div>
@@ -117,7 +125,7 @@
 <div id="appView" style="display:none">
   <header>
     <svg class="bolt" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13.5H11l-1.5 8.5L20 9.5h-6.5L13 2z"/></svg>
-    <div class="brand">GoElektrik Power<small>Master Console</small></div>
+    <div class="brand">Sera<small>Master Console</small></div>
     <div class="spacer"></div>
     <span style="font-size:13px;color:var(--muted)" id="who"></span>
     <button class="link" id="themeBtn" onclick="toggleTheme()">☀️ Light</button>
@@ -126,6 +134,9 @@
   <main>
     <div class="toolbar"><h2>Owners</h2><div style="display:flex;gap:8px"><button class="btn sm" onclick="createDemo()">Create demo</button><button class="btn primary sm" onclick="openAddOwner()">+ Add owner</button></div></div>
     <div class="owners" id="owners"></div>
+
+    <div class="toolbar" style="margin-top:30px"><h2>Security</h2></div>
+    <div id="security"></div>
 
     <div class="toolbar" style="margin-top:30px"><h2>Backups &amp; data</h2><button class="btn sm" onclick="backupNow()">Back up now</button></div>
     <div id="backups"></div>
@@ -170,15 +181,18 @@ function closeModal(){$('#overlay').classList.remove('show');}
 function toggleSetup(on){SETUP=on;$('#authSub').textContent=on?'Create master account':'Super-admin sign in';$('#authBtn').textContent=on?'Create account':'Sign in';$('#authToggle').innerHTML=on?`Already set up? <a onclick="toggleSetup(false)">Sign in</a>`:`First time? <a onclick="toggleSetup(true)">Create the master account</a>`;showMsg('');}
 function showMsg(t){const m=$('#authMsg');m.className='msg'+(t?' show':'');m.textContent=t;}
 async function doAuth(){
-  const username=$('#u').value.trim(),password=$('#p').value;
+  const username=$('#u').value.trim(),password=$('#p').value,code=$('#code').value.trim();
   if(!username||!password){showMsg('Enter a username and password.');return;}
   $('#authBtn').disabled=true;
   try{
     if(SETUP){ await api('POST','/api/super/setup',{username,password}); }
-    const r=await api('POST','/api/super/login',{username,password});
+    const r=await api('POST','/api/super/login',{username,password,code});
     TOKEN=r.token; try{localStorage.setItem('ge_super_token',TOKEN)}catch{}
     enter(r.username);
-  }catch(e){ showMsg(e.message); } finally{ $('#authBtn').disabled=false; }
+  }catch(e){
+    if(/2fa|authenticator|code/i.test(e.message||'')){ $('#codeLabel').style.display=''; $('#code').style.display=''; $('#code').focus(); showMsg('Enter the 6-digit code from your authenticator app'); }
+    else showMsg(e.message);
+  } finally{ $('#authBtn').disabled=false; }
 }
 function enter(name){$('#loginView').style.display='none';$('#appView').style.display='block';$('#who').textContent=name||'';load();}
 function logout(){TOKEN='';try{localStorage.removeItem('ge_super_token')}catch{}$('#appView').style.display='none';$('#loginView').style.display='flex';$('#u').value='';$('#p').value='';}
@@ -186,6 +200,54 @@ function logout(){TOKEN='';try{localStorage.removeItem('ge_super_token')}catch{}
 async function load(){
   try{ const {owners}=await api('GET','/api/super/owners'); render(owners); }catch(e){ toast(e.message); }
   loadBackups();
+  loadSecurity();
+}
+async function loadSecurity(){
+  const el=$('#security'); if(!el) return;
+  let s; try{ s=await api('GET','/api/super/security'); }catch{ return; }
+  el.innerHTML=`
+    <div class="seccard">
+      <div class="secrow">
+        <div><div class="sectitle">Two-factor authentication</div><div class="secsub">${s.twofa_enabled?'On — an authenticator code is required to sign in.':'Off — add an authenticator app on your phone for a second layer.'}</div></div>
+        ${s.twofa_enabled?`<button class="btn danger sm" onclick="disable2FA()">Turn off</button>`:`<button class="btn primary sm" onclick="begin2FA()">Enable 2FA</button>`}
+      </div>
+      <div class="secdiv"></div>
+      <div class="sectitle" style="margin-bottom:8px">Change master password</div>
+      <input id="cp_cur" type="password" placeholder="Current password" autocomplete="current-password" />
+      <input id="cp_new" type="password" placeholder="New password (min 6)" autocomplete="new-password" style="margin-top:8px" />
+      ${s.twofa_enabled?`<input id="cp_code" inputmode="numeric" placeholder="Authenticator code" style="margin-top:8px" />`:''}
+      <button class="btn primary sm" style="margin-top:10px" onclick="changePw(${s.twofa_enabled?1:0})">Update password</button>
+    </div>`;
+}
+async function changePw(need){
+  const current=$('#cp_cur').value, new_password=$('#cp_new').value, code=need?($('#cp_code').value||'').trim():'';
+  if(!current||!new_password){ toast('Fill both password fields'); return; }
+  try{ await api('POST','/api/super/change-password',{current,new_password,code}); toast('Password updated'); $('#cp_cur').value='';$('#cp_new').value=''; if(need)$('#cp_code').value=''; }
+  catch(e){ toast(e.message); }
+}
+async function begin2FA(){
+  let r; try{ r=await api('POST','/api/super/2fa/begin'); }catch(e){ toast(e.message); return; }
+  const key=r.secret.replace(/(.{4})/g,'$1 ').trim();
+  openModal(`
+    <h3>Enable two-factor</h3>
+    <p class="desc">Add Sera to your phone's authenticator app (Google Authenticator, Authy, 1Password…), then enter the 6-digit code it shows.</p>
+    <a class="btn primary" style="width:100%;justify-content:center" href="${r.otpauth_url}">📱 Open in authenticator app</a>
+    <p class="desc" style="margin-top:12px">…or add it manually with this setup key:</p>
+    <div class="cred" style="font-size:16px;letter-spacing:1px;text-align:center">${key}</div>
+    <label style="margin-top:12px">Code from the app</label>
+    <input id="tf_code" inputmode="numeric" placeholder="6-digit code" />
+    <div class="row"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirm2FA()">Turn on 2FA</button></div>`);
+}
+async function confirm2FA(){
+  const code=($('#tf_code').value||'').trim();
+  try{ await api('POST','/api/super/2fa/enable',{code}); closeModal(); toast('2FA is now on'); loadSecurity(); }
+  catch(e){ toast(e.message); }
+}
+async function disable2FA(){
+  const code=prompt('Enter your current authenticator code to turn 2FA off:');
+  if(code===null) return;
+  try{ await api('POST','/api/super/2fa/disable',{code:(code||'').trim()}); toast('2FA turned off'); loadSecurity(); }
+  catch(e){ toast(e.message); }
 }
 let BACKUPS_OPEN=false;
 async function loadBackups(){
