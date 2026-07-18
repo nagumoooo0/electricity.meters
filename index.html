@@ -143,6 +143,8 @@
   .emgauge-bar span{display:block;height:100%;background:#6366f1;border-radius:999px}
   .lockstate{font-size:13px;font-weight:600;padding:8px 11px;border-radius:9px;background:#f1f5f9;color:#475569;margin-bottom:4px}
   .lockstate.on{background:#e0e7ff;color:#3730a3}
+  .tuya-warn{font-size:12.5px;line-height:1.5;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:10px;padding:11px 13px;margin-bottom:14px}
+  .tuya-warn u{text-underline-offset:2px}
 
   .balance{margin:12px 0 4px}
   .balance .v{font-family:"Space Grotesk";font-weight:700;font-size:34px;line-height:1}
@@ -1155,6 +1157,7 @@ async function openTuyaSetup(){
   openModal(`
     <h3>Connect your Tuya device</h3>
     <p class="desc">Paste the two keys from your Tuya IoT project, save, then test a device. The app detects the rest for you.</p>
+    <div class="tuya-warn">⚠️ <b>One building = one Tuya project.</b> The scan shows <u>every</u> device under these keys. If you manage more than one building, create a separate Tuya Cloud project per building and enter only that building's keys here — otherwise every building's breakers appear in one giant list.</div>
     <div style="font-size:12.5px;margin-bottom:6px;color:${st.configured?'var(--ok)':'var(--ink-soft)'}">
       ${st.configured?('✓ Keys saved ('+esc(st.access_id_hint)+')'):'No keys saved yet'}
     </div>
@@ -1225,26 +1228,49 @@ async function attachDevice(deviceId, d){
     toast('Device linked to room'); closeModal(); loadRooms();
   }catch(e){ toast(e.message); }
 }
+let SCAN_DEVICES=[], SHOW_LINKED=false;
 async function scanDevices(){
   const box=document.getElementById('t_scan');
   box.innerHTML='<div class="hint" style="margin-top:12px">Scanning your Tuya account…</div>';
   try{
     const r=await api('GET','/api/owner/tuya/devices');
-    if(!r.devices||!r.devices.length){ box.innerHTML='<div class="hint" style="margin-top:12px">No devices found on this account yet. Add one in the Smart Life app first.</div>'; return; }
-    const icon={breaker:'⚡',lock:'🔒',switch:'🔘',sensor:'📡',other:'🔌'};
-    box.innerHTML='<div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">'+
-      r.devices.map(d=>`
-        <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px">
-          <span style="font-size:18px">${icon[d.kind]||'🔌'}</span>
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(d.name)}</div>
-            <div style="font-size:11.5px;color:var(--ink-soft)">${esc(d.kind)}${d.attached?' · already linked':''} · ${d.online?'<span style="color:var(--ok)">online</span>':'offline'}</div>
-          </div>
-          <button class="btn sm" onclick='useDevice("${esc(d.id)}")'>Use</button>
-        </div>`).join('')+'</div>';
+    SCAN_DEVICES=r.devices||[];
+    if(!SCAN_DEVICES.length){ box.innerHTML='<div class="hint" style="margin-top:12px">No devices found on this account yet. Add one in the Smart Life app first.</div>'; return; }
+    renderDevices('');
   }catch(e){
     box.innerHTML=`<div class="preview" style="margin-top:12px;background:#fef2f2;border-color:#fecaca;color:#b91c1c">✕ ${esc(e.message)}</div>`;
   }
+}
+function toggleShowLinked(v){ SHOW_LINKED=v; const s=document.getElementById('devSearch'); renderDevices(s?s.value:''); }
+function renderDevices(q){
+  const box=document.getElementById('t_scan');
+  const icon={breaker:'⚡',lock:'🔒',switch:'🔘',sensor:'📡',other:'🔌'};
+  const ql=(q||'').trim().toLowerCase();
+  const linkedCount=SCAN_DEVICES.filter(d=>d.attached).length;
+  let list=SCAN_DEVICES.filter(d=>{
+    if(!SHOW_LINKED && d.attached) return false;
+    return !ql || (d.name||'').toLowerCase().includes(ql) || (d.id||'').toLowerCase().includes(ql);
+  });
+  const rank=d=> (d.attached?2:0) + (d.online?0:1);
+  list=list.slice().sort((a,b)=>rank(a)-rank(b));
+  const unlinked=SCAN_DEVICES.filter(d=>!d.attached).length;
+  const rows=list.map(d=>`
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;${d.attached?'opacity:.55':''}">
+      <span style="font-size:18px">${icon[d.kind]||'🔌'}</span>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(d.name)}</div>
+        <div style="font-size:11.5px;color:var(--ink-soft)">${esc(d.kind)} · ${d.online?'<span style="color:var(--ok)">online</span>':'offline'}${d.attached?` · <b>linked to ${esc(d.room||'a room')}</b>`:''}</div>
+      </div>
+      ${d.attached ? `<span class="pill buttons" style="font-size:11px">linked</span>` : `<button class="btn sm" onclick='useDevice("${esc(d.id)}")'>Use</button>`}
+    </div>`).join('');
+  box.innerHTML=`
+    <div style="margin-top:12px">
+      <div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px">${SCAN_DEVICES.length} device${SCAN_DEVICES.length>1?'s':''} under these keys · <b>${unlinked} not yet linked</b></div>
+      ${SCAN_DEVICES.length>6?`<input id="devSearch" class="room-search" placeholder="Search device name or ID…" oninput="renderDevices(this.value)" value="${esc(q||'')}" style="margin-bottom:8px" />`:''}
+      ${linkedCount?`<label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-soft);margin-bottom:10px;cursor:pointer"><input type="checkbox" ${SHOW_LINKED?'checked':''} onchange="toggleShowLinked(this.checked)" style="width:auto"> Show ${linkedCount} already-linked device${linkedCount>1?'s':''}</label>`:''}
+      <div style="display:flex;flex-direction:column;gap:8px">${rows||'<div class="hint">No devices match.</div>'}</div>
+    </div>`;
+  if(SCAN_DEVICES.length>6){ const s=document.getElementById('devSearch'); if(s && q){ s.focus(); s.setSelectionRange(s.value.length,s.value.length); } }
 }
 function useDevice(id){ const f=document.getElementById('t_dev'); if(f) f.value=id; testTuyaDevice(); }
 
