@@ -60,6 +60,8 @@
   .bk-note{font-size:12px;color:var(--muted);margin-top:10px}
   .bk-empty{font-size:13px;color:var(--muted)}
   .seccard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  #verBanner{background:#7f1d1d;color:#fff;border-radius:10px;padding:12px 15px;font-size:13.5px;line-height:1.5;margin-bottom:18px}
+  .setupkey{background:var(--card);border:2px dashed var(--line);color:var(--text);border-radius:12px;padding:14px;margin-top:10px;font-family:ui-monospace,Menlo,monospace;font-size:18px;font-weight:700;letter-spacing:2px;text-align:center;word-break:break-all;user-select:all}
   .secrow{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
   .sectitle{font-weight:600;font-size:14px}
   .secsub{font-size:12.5px;color:var(--muted);margin-top:3px;max-width:60ch}
@@ -132,6 +134,7 @@
     <button class="link" onclick="logout()">Sign out</button>
   </header>
   <main>
+    <div id="verBanner" style="display:none"></div>
     <div class="toolbar"><h2>Owners</h2><div style="display:flex;gap:8px"><button class="btn sm" onclick="createDemo()">Create demo</button><button class="btn primary sm" onclick="openAddOwner()">+ Add owner</button></div></div>
     <div class="owners" id="owners"></div>
 
@@ -201,6 +204,20 @@ async function load(){
   try{ const {owners}=await api('GET','/api/super/owners'); render(owners); }catch(e){ toast(e.message); }
   loadBackups();
   loadSecurity();
+  checkServer();
+}
+async function checkServer(){
+  const el=$('#verBanner'); if(!el) return;
+  try{
+    const r=await fetch('/api/version');
+    if(!r.ok) throw 0;
+    const d=await r.json();
+    if(!d.features || d.features.indexOf('2fa')<0) throw 0;
+    el.style.display='none'; el.innerHTML='';
+  }catch{
+    el.style.display='block';
+    el.innerHTML='⚠ Your server is running an OLD version — the 2FA / Security features aren\u2019t live yet. Re-upload <b>server.js</b> and <b>totp.js</b> to GitHub, let Railway finish redeploying, then refresh this page.';
+  }
 }
 function securityCard(s){
   const enabled = !!(s && s.twofa_enabled);
@@ -243,11 +260,13 @@ async function begin2FA(){
     <p class="desc">Add Sera to your phone's authenticator app (Google Authenticator, Authy, 1Password…), then enter the 6-digit code it shows.</p>
     <a class="btn primary" style="width:100%;justify-content:center" href="${r.otpauth_url}">📱 Open in authenticator app</a>
     <p class="desc" style="margin-top:12px">…or add it manually with this setup key:</p>
-    <div class="cred" style="font-size:16px;letter-spacing:1px;text-align:center">${key}</div>
+    <div class="setupkey" id="setupKey">${key}</div>
+    <button class="btn sm" style="width:100%;justify-content:center;margin-top:8px" onclick="copyKey('${r.secret}')">Copy key</button>
     <label style="margin-top:12px">Code from the app</label>
     <input id="tf_code" inputmode="numeric" placeholder="6-digit code" />
     <div class="row"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirm2FA()">Turn on 2FA</button></div>`);
 }
+function copyKey(k){ try{ navigator.clipboard.writeText(k); toast('Setup key copied'); }catch{ toast('Copy failed — type it by hand'); } }
 async function confirm2FA(){
   const code=($('#tf_code').value||'').trim();
   try{ await api('POST','/api/super/2fa/enable',{code}); closeModal(); toast('2FA is now on'); loadSecurity(); }
