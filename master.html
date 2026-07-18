@@ -204,7 +204,12 @@ async function load(){
 }
 async function loadSecurity(){
   const el=$('#security'); if(!el) return;
-  let s; try{ s=await api('GET','/api/super/security'); }catch{ return; }
+  let s;
+  try{ s=await api('GET','/api/super/security'); }
+  catch(e){
+    el.innerHTML=`<div class="seccard"><div class="sectitle">Security options unavailable</div><div class="secsub" style="margin-top:6px">The server needs the latest update. Re-deploy the new <b>server.js</b> and <b>totp.js</b>, then refresh this page.</div></div>`;
+    return;
+  }
   el.innerHTML=`
     <div class="seccard">
       <div class="secrow">
