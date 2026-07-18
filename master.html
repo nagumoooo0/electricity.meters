@@ -209,15 +209,17 @@ async function load(){
 async function checkServer(){
   const el=$('#verBanner'); if(!el) return;
   try{
-    const r=await fetch('/api/version');
-    if(!r.ok) throw 0;
-    const d=await r.json();
-    if(!d.features || d.features.indexOf('2fa')<0) throw 0;
+    // Ask the real security endpoint — if it answers cleanly, 2FA is live.
+    const r=await fetch('/api/super/security',{headers:{Authorization:'Bearer '+TOKEN}});
+    const d=await r.json().catch(()=>({}));
+    if(r.ok && ('twofa_enabled' in d)){ el.style.display='none'; el.innerHTML=''; return; }
+    if(/no such column|SQLITE|totp/i.test(d.error||'')){
+      el.style.display='block';
+      el.innerHTML='⚠ The database is missing the 2FA columns. Re-upload <b>db.js</b> to GitHub and let Railway redeploy.';
+      return;
+    }
     el.style.display='none'; el.innerHTML='';
-  }catch{
-    el.style.display='block';
-    el.innerHTML='⚠ Your server is running an OLD version — the 2FA / Security features aren\u2019t live yet. Re-upload <b>server.js</b> and <b>totp.js</b> to GitHub, let Railway finish redeploying, then refresh this page.';
-  }
+  }catch{ el.style.display='none'; el.innerHTML=''; }
 }
 function securityCard(s){
   const enabled = !!(s && s.twofa_enabled);
