@@ -202,27 +202,32 @@ async function load(){
   loadBackups();
   loadSecurity();
 }
-async function loadSecurity(){
-  const el=$('#security'); if(!el) return;
-  let s;
-  try{ s=await api('GET','/api/super/security'); }
-  catch(e){
-    el.innerHTML=`<div class="seccard"><div class="sectitle">Security options unavailable</div><div class="secsub" style="margin-top:6px">The server needs the latest update. Re-deploy the new <b>server.js</b> and <b>totp.js</b>, then refresh this page.</div></div>`;
-    return;
-  }
-  el.innerHTML=`
+function securityCard(s){
+  const enabled = !!(s && s.twofa_enabled);
+  const twofaRow = s === null
+    ? `<div class="secsub">Checking status…</div>`
+    : `<div class="secsub">${enabled?'On — an authenticator code is required to sign in.':'Off — add an authenticator app on your phone for a second layer.'}</div>`;
+  const twofaBtn = s === null ? ''
+    : (enabled?`<button class="btn danger sm" onclick="disable2FA()">Turn off</button>`:`<button class="btn primary sm" onclick="begin2FA()">Enable 2FA</button>`);
+  return `
     <div class="seccard">
       <div class="secrow">
-        <div><div class="sectitle">Two-factor authentication</div><div class="secsub">${s.twofa_enabled?'On — an authenticator code is required to sign in.':'Off — add an authenticator app on your phone for a second layer.'}</div></div>
-        ${s.twofa_enabled?`<button class="btn danger sm" onclick="disable2FA()">Turn off</button>`:`<button class="btn primary sm" onclick="begin2FA()">Enable 2FA</button>`}
+        <div><div class="sectitle">Two-factor authentication</div>${twofaRow}</div>
+        ${twofaBtn}
       </div>
       <div class="secdiv"></div>
       <div class="sectitle" style="margin-bottom:8px">Change master password</div>
       <input id="cp_cur" type="password" placeholder="Current password" autocomplete="current-password" />
       <input id="cp_new" type="password" placeholder="New password (min 6)" autocomplete="new-password" style="margin-top:8px" />
-      ${s.twofa_enabled?`<input id="cp_code" inputmode="numeric" placeholder="Authenticator code" style="margin-top:8px" />`:''}
-      <button class="btn primary sm" style="margin-top:10px" onclick="changePw(${s.twofa_enabled?1:0})">Update password</button>
+      ${enabled?`<input id="cp_code" inputmode="numeric" placeholder="Authenticator code" style="margin-top:8px" />`:''}
+      <button class="btn primary sm" style="margin-top:10px" onclick="changePw(${enabled?1:0})">Update password</button>
     </div>`;
+}
+async function loadSecurity(){
+  const el=$('#security'); if(!el) return;
+  el.innerHTML=securityCard(null);              // show immediately, never blank
+  try{ const s=await api('GET','/api/super/security'); el.innerHTML=securityCard(s); }
+  catch(e){ el.innerHTML=`<div class="seccard"><div class="sectitle">Update needed</div><div class="secsub" style="margin-top:6px">Re-deploy the latest <b>server.js</b> and <b>totp.js</b>, then refresh. (${esc(e.message||'endpoint missing')})</div></div>`; }
 }
 async function changePw(need){
   const current=$('#cp_cur').value, new_password=$('#cp_new').value, code=need?($('#cp_code').value||'').trim():'';
