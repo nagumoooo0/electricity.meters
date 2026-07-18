@@ -198,7 +198,9 @@ async function processRoom(room, degradedNow) {
   // ---- relay control ----
   // Cut only when past the reserve floor; at night the floor is below zero, so
   // power stays on into the emergency reserve instead of dying at midnight.
-  const shouldBeOn = balance > -reserve && (!tenant || tenant.status === "active");
+  // Buttons locked = the machine is off (owner's tamper/off switch). Also never
+  // power a room that's empty-locked or whose tenant has left.
+  const shouldBeOn = !room.buttons_locked && !room.locked && balance > -reserve && (!tenant || tenant.status === "active");
   if (shouldBeOn && !fresh.is_on) {
     db.prepare("UPDATE rooms SET is_on = 1 WHERE id = ?").run(room.id);
     setRoomSwitch(room, true);

@@ -461,6 +461,7 @@ function render(){
 function onSearch(v){ SEARCH=v; render(); }
 function onFilter(f){ FILTER=f; render(); }
 function statusText(r){
+  if(r.buttons_locked) return `<b>Off</b> — buttons locked`;
   if(r.emergency) return `<b>🌙 Emergency power</b> — ${r.emergency_left??0} kWh reserve left this month`;
   if(r.locked) return `<b>Out of power</b> — locked until top up`;
   if(r.status==='out') return `<b>Out of power</b> — relay off`;
@@ -468,7 +469,8 @@ function statusText(r){
   return r.is_on ? `Powered` : `Power off`;
 }
 function roomCard(r){
-  const live = r.is_on && r.status!=='out' ? ' live':'';
+  const powered = r.is_on && !r.buttons_locked; // buttons locked = machine off
+  const live = powered && r.status!=='out' ? ' live':'';
   const t = r.tenant;
   const u = (typeof UTIL!=='undefined' && UTIL[r.utility]) ? UTIL[r.utility] : {icon:'⚡',unit:'kWh'};
   const unit = r.unit || u.unit || 'kWh';
@@ -477,7 +479,7 @@ function roomCard(r){
   const offWord = isElec ? 'Power off' : 'Supply off';
   const turnOn = isElec ? 'Turn on' : 'Open';
   const turnOff = isElec ? 'Turn off' : 'Close';
-  const liveHTML = (r.is_on && r.live_power!=null && isElec)
+  const liveHTML = (powered && r.live_power!=null && isElec)
     ? `<div class="liveload">≈ ${Math.round(r.live_power)} W now</div>` : '';
   const rentChip = (t && r.rent) ? rentChipHTML(r.rent) : '';
   const tenantHTML = t
@@ -485,7 +487,7 @@ function roomCard(r){
     : `<div class="tenant"><span class="none">No tenant assigned</span></div>`;
   const tenantActions = t
     ? `<button class="btn sm ghost" onclick="openRent(${t.id})">Rent</button>
-       <button class="btn sm ghost" onclick="resendLogin(${t.id},'${esc(t.name)}')">Login</button>
+       <button class="btn sm ghost" onclick="resendLogin(${t.id},'${esc(t.name)}')">🔗 Share login</button>
        <button class="btn sm ghost" onclick="openExtend(${t.id},'${esc(t.name)}')">Extend</button>
        <button class="btn sm ghost" onclick="checkout(${r.id},'${esc(t.name)}')">Check out</button>`
     : `<button class="btn sm ghost" onclick="openAddTenant(${r.id})">Add tenant</button>`;
@@ -495,7 +497,7 @@ function roomCard(r){
     <div class="body">
       <div class="top">
         <h3 class="name">${u.icon||'⚡'} ${esc(r.name)}</h3>
-        <span class="pill ${r.is_on?'on':'off'}">${r.is_on?onWord:offWord}</span>
+        <span class="pill ${powered?'on':'off'}">${powered?onWord:offWord}</span>
         ${r.locked?`<span class="pill locked" title="Electricity locked off — out of balance. Unlocks automatically on top-up.">⚡🔒 Off</span>`:''}
         ${r.buttons_locked?`<span class="pill buttons" title="Physical buttons locked (tamper protection) — only the app can switch this device">🔒 Buttons</span>`:''}
         ${r.emergency?`<span class="pill emergency" title="Running on the night emergency reserve">🌙 Emergency</span>`:''}
@@ -513,7 +515,7 @@ function roomCard(r){
       <div class="actions">
         <button class="btn sm primary" onclick="openTopup(${r.id})">Top up</button>
         <button class="btn sm" onclick="openAddKwh(${r.id})">Add ${esc(unit)}</button>
-        <button class="btn sm ghost" onclick="togglePower(${r.id}, ${r.is_on?0:1})">${r.is_on?turnOff:turnOn}</button>
+        <button class="btn sm ghost" onclick="togglePower(${r.id}, ${powered?0:1})">${powered?turnOff:turnOn}</button>
         ${tenantActions}
       </div>
       ${tenantHTML}
@@ -648,7 +650,7 @@ function loginShareModal(name, username, code, isNew){
     <button class="btn ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="closeModal();loadRooms()">Done</button>`);
 }
 async function resendLogin(tenantId, name){
-  if(!confirm(`Make a new login link for ${name}? Their old code will stop working.`)) return;
+  if(!confirm(`Create a fresh login link for ${name}?\n\nFor security their code is stored scrambled, so it can't be read back — a new link must be issued. Their old link/code will stop working.`)) return;
   try{ const r=await api('POST','/api/owner/tenants/'+tenantId+'/reset-code'); loginShareModal(name, r.username, r.code, false); }
   catch(e){ toast(e.message); }
 }

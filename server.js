@@ -681,15 +681,26 @@ app.post("/api/owner/rooms/:id/childlock", requireOwner, async (req, res) => {
   if (!room.tuya_device_id) return res.status(400).json({ error: "No device attached to this room" });
   const on = !!req.body?.on;
   const creds = credsForOwner(req.subjectId);
-  // Record the intent immediately so the dashboard indicator always matches the
-  // owner's action, even if the hardware command is slow or the model is quirky.
-  db.prepare("UPDATE rooms SET buttons_locked = ? WHERE id = ?").run(on ? 1 : 0, room.id);
-  try {
-    await sendCommand(creds, room.tuya_device_id, "child_lock", on);
-    res.json({ ok: true, child_lock: on });
-  } catch (e) {
-    res.json({ ok: true, child_lock: on, warning: "Saved, but this device may not support a hardware button lock." });
+  // Locking the buttons means the machine is OFF — that's how the breaker behaves.
+  // So on lock we also cut the relay; on unlock we let power resume if there's balance.
+  let warning;
+  if (on) {
+    db.prepare("UPDATE rooms SET buttons_locked = 1, is_on = 0 WHERE id = ?").run(room.id);
+    try { await sendCommand(creds, room.tuya_device_id, room.switch_code, false); } catch {}
+    try { await sendCommand(creds, room.tuya_device_id, "child_lock", true); }
+    catch { warning = "Saved, but this device may not support a hardware button lock."; }
+  } else {
+    db.prepare("UPDATE rooms SET buttons_locked = 0 WHERE id = ?").run(room.id);
+    try { await sendCommand(creds, room.tuya_device_id, "child_lock", false); }
+    catch { warning = "Saved, but this device may not support a hardware button lock."; }
+    // resume power if there's balance and it isn't auto-locked for non-payment
+    const fresh = db.prepare("SELECT balance_kwh, locked FROM rooms WHERE id = ?").get(room.id);
+    if (!fresh.locked && fresh.balance_kwh > 0) {
+      db.prepare("UPDATE rooms SET is_on = 1 WHERE id = ?").run(room.id);
+      try { await sendCommand(creds, room.tuya_device_id, room.switch_code, true); } catch {}
+    }
   }
+  res.json({ ok: true, child_lock: on, warning });
 });
 
 /* ---------- per-owner payment (QRIS) ---------- */
