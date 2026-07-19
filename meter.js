@@ -205,7 +205,7 @@ async function processRoom(room, degradedNow) {
   // power stays on into the emergency reserve instead of dying at midnight.
   // Buttons locked = the machine is off (owner's tamper/off switch). Also never
   // power a room that's empty-locked or whose tenant has left.
-  const shouldBeOn = !room.buttons_locked && !room.locked && balance > -reserve && (!tenant || tenant.status === "active");
+  const shouldBeOn = !room.manual_off && !room.buttons_locked && !room.locked && balance > -reserve && (!tenant || tenant.status === "active");
 
   // Read the breaker's ACTUAL state, not just Sera's belief — so a power-cycle
   // reset (which turns the relay back on and clears child_lock) is caught.
@@ -224,26 +224,33 @@ async function processRoom(room, degradedNow) {
     if (degradedNow) {
       console.warn(`[meter] ${room.name}: Tuya looks degraded — holding power ON`);
     } else {
-      // Room should be OFF. If the breaker is actually ON, someone re-enabled it
-      // (physical reset / power-cycle) — force it back off and flag a tamper event.
+      // Why should it be off? A soft manual-off (owner tapped Turn off) just keeps
+      // the relay off — no lock, no tamper. A hard reason (empty balance, or a lock)
+      // engages the tamper-proof child-lock and watches for reset/tampering.
+      const hardLock = room.locked || room.buttons_locked || balance <= 0;
+
       if (isOn) {
         db.prepare("UPDATE rooms SET is_on = 0 WHERE id = ?").run(room.id);
         setRoomSwitch(room, false);
-        const wasAlreadyLocked = room.locked || room.buttons_locked;
-        if (wasAlreadyLocked) {
-          db.prepare("UPDATE rooms SET tamper_at = ? WHERE id = ?").run(now(), room.id);
-          console.warn(`[meter] TAMPER: ${room.name} was switched ON while locked — forced back off`);
-        }
-      }
-      if (!room.locked) {
-        db.prepare("UPDATE rooms SET locked = 1 WHERE id = ?").run(room.id); // empty -> lock
-      }
-      // Re-assert the physical button lock if a reset cleared it.
-      if (actualLock === false) {
-        setChildLock(room, true);
+        // Only a hard-locked room being switched on counts as tampering.
         if (room.locked || room.buttons_locked) {
           db.prepare("UPDATE rooms SET tamper_at = ? WHERE id = ?").run(now(), room.id);
-          console.warn(`[meter] ${room.name}: child-lock had been cleared — re-locked`);
+          console.warn(`[meter] TAMPER: ${room.name} was switched ON while locked — forced back off`);
+        } else {
+          console.log(`[meter] ${room.name}: re-asserted OFF`);
+        }
+      }
+      // Empty balance -> engage the tamper-proof lock. Manual-off never auto-locks.
+      if (hardLock && !room.manual_off) {
+        if (!room.locked && balance <= 0) {
+          db.prepare("UPDATE rooms SET locked = 1 WHERE id = ?").run(room.id);
+        }
+        if (actualLock === false) {
+          setChildLock(room, true);
+          if (room.locked || room.buttons_locked) {
+            db.prepare("UPDATE rooms SET tamper_at = ? WHERE id = ?").run(now(), room.id);
+            console.warn(`[meter] ${room.name}: child-lock had been cleared — re-locked`);
+          }
         }
       }
     }
