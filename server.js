@@ -606,6 +606,23 @@ app.post("/api/owner/tuya", requireOwner, (req, res) => {
   res.json({ ok: true, configured: isTuyaConfigured(creds) });
 });
 
+// Read-only: dump every DP (code + current value) a device reports, so we can
+// see whether it exposes over-voltage threshold / breaker-trip controls and under
+// what codes. Purely diagnostic — sends no commands, changes nothing.
+app.get("/api/owner/rooms/:id/dps", requireOwner, async (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  if (!room.tuya_device_id) return res.status(400).json({ error: "No device attached to this room" });
+  const creds = credsForOwner(req.subjectId);
+  try {
+    const status = await getDeviceStatus(creds, room.tuya_device_id);
+    const dps = Array.isArray(status) ? status : (status?.result || []);
+    res.json({ ok: true, device: room.tuya_device_id, dps });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
+  }
+});
+
 // Test a device: validates the keys AND auto-detects which datapoints to use.
 app.post("/api/owner/tuya/test", requireOwner, async (req, res) => {
   const device_id = (req.body?.device_id || "").trim();
