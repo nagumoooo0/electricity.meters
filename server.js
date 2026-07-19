@@ -530,7 +530,9 @@ app.post("/api/owner/rooms/:id/switch", requireOwner, async (req, res) => {
   const room = ownerRoom(req.params.id, req.subjectId);
   if (!room) return res.status(404).json({ error: "Room not found" });
   const on = !!req.body?.on;
-  db.prepare("UPDATE rooms SET is_on = ? WHERE id = ?").run(on ? 1 : 0, room.id);
+  // Remember an owner's manual OFF so the meter loop doesn't switch it back on.
+  // Turning it on by hand clears the override and resumes normal automatic control.
+  db.prepare("UPDATE rooms SET is_on = ?, manual_off = ? WHERE id = ?").run(on ? 1 : 0, on ? 0 : 1, room.id);
   const creds = credsForOwner(req.subjectId);
   if (isTuyaConfigured(creds) && room.tuya_device_id) {
     try {
@@ -799,6 +801,9 @@ app.post("/api/owner/tenants", requireOwner, (req, res) => {
     deposit ? Number(deposit) : null,
     now()
   );
+
+  // A fresh tenant resumes normal automatic control (clear any leftover manual-off).
+  db.prepare("UPDATE rooms SET manual_off = 0 WHERE id = ?").run(room.id);
 
   // hand back the login ONCE so the owner can pass it to the tenant
   res.json({ ok: true, username, code, rental_end: end.toISOString() });

@@ -159,6 +159,7 @@ addColumn("rooms", "buttons_locked INTEGER DEFAULT 0"); // 1 = physical buttons 
 addColumn("rooms", "tamper_at TEXT");             // last time the breaker was found on/unlocked while it should be locked
 addColumn("rooms", "emerg_used REAL DEFAULT 0");  // emergency kWh drawn this month
 addColumn("rooms", "emerg_period TEXT");          // which month emerg_used counts for (YYYY-MM)
+addColumn("rooms", "manual_off INTEGER DEFAULT 0"); // 1 = owner turned it off by hand; meter leaves it off
 addColumn("owners", "grace_month_kwh REAL DEFAULT 10"); // monthly emergency capacity per room
 
 // Backfill: hand any unassigned rooms to the first real owner, and move the old
