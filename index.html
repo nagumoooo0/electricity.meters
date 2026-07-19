@@ -282,9 +282,6 @@
     <input id="p" type="password" autocomplete="current-password" />
     <button class="btn primary" id="authBtn" onclick="doAuth()">Sign in</button>
     <div class="msg" id="authMsg"></div>
-    <div class="toggle" id="authToggle">
-      First time here? <a onclick="toggleSetup(true)">Create your owner account</a>
-    </div>
   </div>
 </div>
 
@@ -324,7 +321,6 @@
 <script>
 const $ = (s,el=document)=>el.querySelector(s);
 let TOKEN = (()=>{ try{return localStorage.getItem('ge_token')||''}catch{return ''} })();
-let SETUP_MODE = false;
 let ROOMS = [];
 let SEARCH = '';
 let FILTER = 'all';
@@ -354,17 +350,6 @@ async function api(method, path, body){
 }
 
 /* ---------------- auth ---------------- */
-function toggleSetup(on){
-  SETUP_MODE=on;
-  $('#authSub').textContent = on?'Create owner account':'Owner sign in';
-  $('#authBtn').textContent = on?'Create account':'Sign in';
-  $('#pLabel').textContent  = on?'Choose a password':'Password';
-  $('#p').setAttribute('autocomplete', on?'new-password':'current-password');
-  $('#authToggle').innerHTML = on
-    ? `Already set up? <a onclick="toggleSetup(false)">Sign in instead</a>`
-    : `First time here? <a onclick="toggleSetup(true)">Create your owner account</a>`;
-  showAuthMsg('');
-}
 function showAuthMsg(text, ok){
   const m=$('#authMsg'); m.className='msg'+(text?(ok?' ok':' err'):''); m.textContent=text;
 }
@@ -373,10 +358,6 @@ async function doAuth(){
   if(!username||!password){ showAuthMsg('Enter a username and password.'); return; }
   $('#authBtn').disabled=true;
   try{
-    if(SETUP_MODE){
-      await api('POST','/api/owner/setup',{username,password});
-      showAuthMsg('Account created. Signing you in…', true);
-    }
     const r = await api('POST','/api/owner/login',{username,password});
     saveToken(r.token);
     enterApp(r.username);
@@ -794,11 +775,24 @@ function openRoomForm(id){
         <button class="btn sm ${r.buttons_locked?'primary':''}" style="flex:1" onclick="setChildLock(${id},false)">🔓 Unlock buttons</button>
       </div>
       <p class="hint" style="margin:8px 0 0">Note: the device's reset/pairing hold can't be disabled in software — mount the breaker in a lockable enclosure so tenants can't reach it.</p>
+      <div class="secdiv" style="height:1px;background:var(--line);margin:14px 0"></div>
+      <p class="hint" style="margin:0 0 8px">Diagnostic: list the raw data points this breaker reports (needed to set up voltage-based locking). Read-only — changes nothing.</p>
+      <button class="btn sm" style="width:100%" onclick="showDps(${id})">🔎 Show device data points</button>
+      <pre id="dpsOut" style="display:none;margin-top:10px;background:#0e1726;color:#d1e0ff;font-size:11.5px;line-height:1.5;padding:12px;border-radius:10px;overflow:auto;max-height:260px;white-space:pre-wrap;word-break:break-word"></pre>
     </details>` : ''}
     <div class="row">
       <button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn primary" onclick="submitRoom(${id||0})">${editing?'Save':'Add room'}</button>
     </div>`);
+}
+async function showDps(id){
+  const out=document.getElementById('dpsOut'); if(!out) return;
+  out.style.display='block'; out.textContent='Reading device…';
+  try{
+    const r=await api('GET','/api/owner/rooms/'+id+'/dps');
+    const lines=(r.dps||[]).map(d=>`${d.code}  =  ${JSON.stringify(d.value)}`);
+    out.textContent = lines.length ? lines.join('\n') : 'Device returned no data points.';
+  }catch(e){ out.textContent='Error: '+e.message; }
 }
 async function setChildLock(id,on){
   try{
