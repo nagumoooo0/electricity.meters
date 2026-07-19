@@ -228,6 +228,7 @@ app.get("/api/owner/rooms", requireOwner, (req, res) => {
       emergency_cap: monthCap,
       locked: !!r.locked, // cut off & tamper-locked for empty balance
       buttons_locked: !!r.buttons_locked, // physical buttons child-locked (manual or auto)
+      tamper_at: r.tamper_at || null, // last time the breaker was found on/unlocked while locked
       status: r.status, // ok | low | out
       is_on: !!r.is_on,
       live_power: r.live_power,
@@ -687,6 +688,14 @@ app.get("/api/owner/tuya/devices", requireOwner, async (req, res) => {
   } catch (e) {
     res.status(502).json({ ok: false, error: e.message });
   }
+});
+
+// Acknowledge / clear a room's tamper flag.
+app.post("/api/owner/rooms/:id/clear-tamper", requireOwner, (req, res) => {
+  const room = ownerRoom(req.params.id, req.subjectId);
+  if (!room) return res.status(404).json({ error: "Room not found" });
+  db.prepare("UPDATE rooms SET tamper_at = NULL WHERE id = ?").run(room.id);
+  res.json({ ok: true });
 });
 
 // Lock the physical buttons on a room's breaker (child lock), if the device supports it.

@@ -156,6 +156,7 @@ addColumn("rooms", "device_online INTEGER");      // 1/0 last-known device reach
 addColumn("rooms", "device_seen_at TEXT");        // when the device last responded
 addColumn("rooms", "locked INTEGER DEFAULT 0");   // 1 = cut off & tamper-locked (empty balance)
 addColumn("rooms", "buttons_locked INTEGER DEFAULT 0"); // 1 = physical buttons currently child-locked
+addColumn("rooms", "tamper_at TEXT");             // last time the breaker was found on/unlocked while it should be locked
 addColumn("rooms", "emerg_used REAL DEFAULT 0");  // emergency kWh drawn this month
 addColumn("rooms", "emerg_period TEXT");          // which month emerg_used counts for (YYYY-MM)
 addColumn("owners", "grace_month_kwh REAL DEFAULT 10"); // monthly emergency capacity per room

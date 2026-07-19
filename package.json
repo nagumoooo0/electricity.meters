@@ -1,5 +1,5 @@
 {
-  "name": "goelektrik-power",
+  "name": "sera",
   "version": "0.1.0",
   "description": "Prepaid electricity / sub-metering backend for rentals, built on the Tuya Cloud API. Two roles: owner and tenant.",
   "type": "module",

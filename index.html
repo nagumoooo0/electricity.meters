@@ -134,6 +134,7 @@
   .pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
   .pill.on{background:#dcfce7;color:#047857} .pill.off{background:#eef1f4;color:var(--off)}
   .pill.offline{background:#fef2f2;color:#b91c1c;margin-left:6px}
+  .pill.tamper{background:#fef3c7;color:#92400e;margin-left:6px;cursor:pointer}
   .pill.emergency{background:#eef2ff;color:#4338ca;margin-left:6px}
   .pill.locked{background:#1f2937;color:#fff}
   .pill.buttons{background:#e0e7ff;color:#3730a3;margin-left:6px}
@@ -485,6 +486,7 @@ function roomCard(r){
         ${r.buttons_locked?`<span class="pill buttons" title="Physical buttons locked (tamper protection) — only the app can switch this device">🔒 Buttons</span>`:''}
         ${r.emergency?`<span class="pill emergency" title="Running on the night emergency reserve">🌙 Emergency</span>`:''}
         ${r.tuya_device_id&&r.device_online===0?`<span class="pill offline" title="Device not responding">⚠ Offline</span>`:''}
+        ${r.tamper_at?`<span class="pill tamper" title="Breaker was switched on / unlocked while it should be locked — Sera forced it back. Tap to dismiss." onclick="clearTamper(${r.id})">⚠ Tamper</span>`:''}
       </div>
       <div class="balance"><span class="v num">${kwh(r.balance_kwh)}</span><span class="u">${esc(unit)} left</span></div>
       <div class="statusline">${statusText(r)} · ${idr(r.price_per_kwh)}/${esc(unit)}</div>
@@ -784,6 +786,10 @@ function openRoomForm(id){
       <button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn primary" onclick="submitRoom(${id||0})">${editing?'Save':'Add room'}</button>
     </div>`);
+}
+async function clearTamper(id){
+  try{ await api('POST','/api/owner/rooms/'+id+'/clear-tamper'); toast('Tamper alert dismissed'); loadRooms(); }
+  catch(e){ toast(e.message); }
 }
 async function showDps(id){
   const out=document.getElementById('dpsOut'); if(!out) return;

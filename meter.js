@@ -56,6 +56,11 @@ function readEnergyFromStatus(status, code) {
   const dp = status.find((d) => d.code === code);
   return dp ? Number(dp.value) : null;
 }
+function readBoolFromStatus(status, code) {
+  const dp = status.find((d) => d.code === code);
+  if (!dp) return null;
+  return dp.value === true || dp.value === 1 || dp.value === "true";
+}
 
 function setRoomSwitch(room, on) {
   // best-effort relay control; failures are logged but don't stop the loop
@@ -201,23 +206,46 @@ async function processRoom(room, degradedNow) {
   // Buttons locked = the machine is off (owner's tamper/off switch). Also never
   // power a room that's empty-locked or whose tenant has left.
   const shouldBeOn = !room.buttons_locked && !room.locked && balance > -reserve && (!tenant || tenant.status === "active");
-  if (shouldBeOn && !fresh.is_on) {
+
+  // Read the breaker's ACTUAL state, not just Sera's belief — so a power-cycle
+  // reset (which turns the relay back on and clears child_lock) is caught.
+  const actualOn = readBoolFromStatus(status, room.switch_code);   // true/false/null
+  const actualLock = readBoolFromStatus(status, "child_lock");     // true/false/null
+  if (actualOn !== null && (fresh.is_on ? 1 : 0) !== (actualOn ? 1 : 0)) {
+    db.prepare("UPDATE rooms SET is_on = ? WHERE id = ?").run(actualOn ? 1 : 0, room.id); // sync to reality
+  }
+  const isOn = actualOn !== null ? actualOn : !!fresh.is_on;
+
+  if (shouldBeOn && !isOn) {
     db.prepare("UPDATE rooms SET is_on = 1 WHERE id = ?").run(room.id);
     setRoomSwitch(room, true);
     console.log(`[meter] ${room.name}: balance restored -> switched on`);
-  } else if (!shouldBeOn && fresh.is_on) {
+  } else if (!shouldBeOn) {
     if (degradedNow) {
-      // Tuya looks broadly down — don't trust a lone "empty" reading enough to cut power.
-      console.warn(`[meter] ${room.name}: would switch off, but Tuya looks degraded — holding power ON`);
+      console.warn(`[meter] ${room.name}: Tuya looks degraded — holding power ON`);
     } else {
-      db.prepare("UPDATE rooms SET is_on = 0 WHERE id = ?").run(room.id);
-      setRoomSwitch(room, false);
-      if (!room.locked) {
-        // Empty (incl. emergency reserve used up) -> lock it off, tamper-proof.
-        db.prepare("UPDATE rooms SET locked = 1 WHERE id = ?").run(room.id);
-        setChildLock(room, true);
+      // Room should be OFF. If the breaker is actually ON, someone re-enabled it
+      // (physical reset / power-cycle) — force it back off and flag a tamper event.
+      if (isOn) {
+        db.prepare("UPDATE rooms SET is_on = 0 WHERE id = ?").run(room.id);
+        setRoomSwitch(room, false);
+        const wasAlreadyLocked = room.locked || room.buttons_locked;
+        if (wasAlreadyLocked) {
+          db.prepare("UPDATE rooms SET tamper_at = ? WHERE id = ?").run(now(), room.id);
+          console.warn(`[meter] TAMPER: ${room.name} was switched ON while locked — forced back off`);
+        }
       }
-      console.log(`[meter] ${room.name}: balance empty -> switched off & locked`);
+      if (!room.locked) {
+        db.prepare("UPDATE rooms SET locked = 1 WHERE id = ?").run(room.id); // empty -> lock
+      }
+      // Re-assert the physical button lock if a reset cleared it.
+      if (actualLock === false) {
+        setChildLock(room, true);
+        if (room.locked || room.buttons_locked) {
+          db.prepare("UPDATE rooms SET tamper_at = ? WHERE id = ?").run(now(), room.id);
+          console.warn(`[meter] ${room.name}: child-lock had been cleared — re-locked`);
+        }
+      }
     }
   }
   return "ok";
