@@ -1166,12 +1166,20 @@ async function openTuyaSetup(){
     <label>Access Secret / Client Secret</label>
     <input id="t_secret" type="password" placeholder="${st.configured?'leave blank to keep current':''}" />
     <label>Data center</label>
-    <select id="t_region">
+    <select id="t_region" onchange="onRegionChange()">
       <option value="us">Western America (us)</option>
+      <option value="us-e">Eastern America (us-e)</option>
       <option value="cn">China (cn)</option>
-      <option value="eu">Europe (eu)</option>
+      <option value="eu">Central Europe (eu)</option>
+      <option value="eu-w">Western Europe (eu-w)</option>
       <option value="in">India (in)</option>
+      <option value="custom">Other / Singapore — enter endpoint…</option>
     </select>
+    <div id="t_custom_wrap" style="display:none">
+      <label>API endpoint <span class="hint">(from your Tuya Cloud Project → Overview tab)</span></label>
+      <input id="t_custom_ep" placeholder="https://openapi-xxxx.tuya....com" />
+      <p class="hint" style="margin:6px 0 0">Not in the list above — e.g. Singapore, or any new data center Tuya adds. Open your project on <a href="https://iot.tuya.com" target="_blank" rel="noopener">iot.tuya.com</a> → Overview, and copy the exact "API Endpoint" shown there.</p>
+    </div>
     <button class="btn primary" style="width:100%;justify-content:center;margin-top:16px" onclick="saveTuyaKeys()">Save keys</button>
     <details class="adv" open style="margin-top:18px">
       <summary>Find &amp; test a device</summary>
@@ -1184,13 +1192,22 @@ async function openTuyaSetup(){
     </details>
     <button class="btn ghost" style="width:100%;justify-content:center;margin-top:12px" onclick="closeModal()">Close</button>`);
   const sel=document.getElementById('t_region'); if(sel) sel.value=st.region||'us';
+  const ep=document.getElementById('t_custom_ep'); if(ep) ep.value=st.custom_endpoint||'';
+  onRegionChange();
+}
+function onRegionChange(){
+  const sel=document.getElementById('t_region');
+  const wrap=document.getElementById('t_custom_wrap');
+  if(wrap) wrap.style.display = (sel && sel.value==='custom') ? 'block' : 'none';
 }
 async function saveTuyaKeys(){
   const access_id=document.getElementById('t_id').value.trim();
   const access_secret=document.getElementById('t_secret').value;
   const region=document.getElementById('t_region').value;
+  const custom_endpoint=document.getElementById('t_custom_ep')?document.getElementById('t_custom_ep').value.trim():'';
   if(!access_id && !access_secret){ toast('Paste your keys first'); return; }
-  try{ await api('POST','/api/owner/tuya',{access_id,access_secret,region}); toast('Keys saved'); }
+  if(region==='custom' && !custom_endpoint){ toast('Paste the API endpoint from your Tuya Cloud Project'); return; }
+  try{ await api('POST','/api/owner/tuya',{access_id,access_secret,region,custom_endpoint}); toast('Keys saved'); }
   catch(e){ toast(e.message); }
 }
 async function testTuyaDevice(){
