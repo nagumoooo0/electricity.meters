@@ -591,20 +591,27 @@ app.post("/api/owner/rooms/:id/checkout", requireOwner, async (req, res) => {
    ====================================================================== */
 
 app.get("/api/owner/tuya", requireOwner, (req, res) => {
-  const o = db.prepare("SELECT tuya_access_id, tuya_region FROM owners WHERE id = ?").get(req.subjectId);
+  const o = db.prepare("SELECT tuya_access_id, tuya_region, tuya_custom_endpoint FROM owners WHERE id = ?").get(req.subjectId);
   const id = o?.tuya_access_id || "";
   res.json({
     configured: !!(o && o.tuya_access_id),
     region: o?.tuya_region || "us",
+    custom_endpoint: o?.tuya_custom_endpoint || "",
     access_id_hint: id ? id.slice(0, 6) + "…" : "",
   });
 });
 
 app.post("/api/owner/tuya", requireOwner, (req, res) => {
-  const { access_id, access_secret, region } = req.body || {};
+  const { access_id, access_secret, region, custom_endpoint } = req.body || {};
   if (access_id) db.prepare("UPDATE owners SET tuya_access_id = ? WHERE id = ?").run(access_id.trim(), req.subjectId);
   if (access_secret) db.prepare("UPDATE owners SET tuya_access_secret = ? WHERE id = ?").run(access_secret.trim(), req.subjectId);
   if (region) db.prepare("UPDATE owners SET tuya_region = ? WHERE id = ?").run(region.trim().toLowerCase(), req.subjectId);
+  if (region === "custom") {
+    const ep = (custom_endpoint || "").trim().replace(/\/+$/, "");
+    if (ep && !/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/i.test(ep))
+      return res.status(400).json({ error: "That doesn't look like a valid https:// endpoint (e.g. https://openapi-xxx.tuya....com)" });
+    db.prepare("UPDATE owners SET tuya_custom_endpoint = ? WHERE id = ?").run(ep || null, req.subjectId);
+  }
   const creds = credsForOwner(req.subjectId);
   res.json({ ok: true, configured: isTuyaConfigured(creds) });
 });
