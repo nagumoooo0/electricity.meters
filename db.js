@@ -138,6 +138,7 @@ addColumn("owners", "display_name TEXT");        // friendly name in the master 
 addColumn("owners", "tuya_access_id TEXT");      // each owner has their own Tuya keys
 addColumn("owners", "tuya_access_secret TEXT");
 addColumn("owners", "tuya_region TEXT");
+addColumn("owners", "tuya_custom_endpoint TEXT"); // used when tuya_region='custom' — exact API endpoint from the owner's own Tuya Cloud Project
 addColumn("owners", "qris_image TEXT");          // base64 PNG of the owner's QRIS
 addColumn("owners", "payment_note TEXT");        // owner's top-up instructions to tenants
 addColumn("owners", "bank_name TEXT");           // e.g. BCA, Mandiri
